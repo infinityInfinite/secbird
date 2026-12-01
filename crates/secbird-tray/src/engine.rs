@@ -168,15 +168,25 @@ impl Engine {
         }
         let before = std::mem::replace(&mut self.foreground, exe);
         let Ok(mut store) = Self::store() else { return Vec::new() };
+        let now = self.foreground.as_deref();
+        let mut left = false;
         let changed: Vec<String> = self
             .devices
             .iter()
             .filter(|d| {
                 let p = store.for_device(d);
-                p.effective(before.as_deref()) != p.effective(self.foreground.as_deref())
+                let was = p.effective(before.as_deref()).to_string();
+                // A game's profile picked by hand goes back once that game leaves the front (#99).
+                if before.is_some() && p.leave_tied(now) {
+                    left = true;
+                }
+                was != p.effective(now)
             })
             .map(|d| d.key())
             .collect();
+        if left && store.save().is_err() {
+            secbird_core::log::append("profiles.json: could not save the profile to go back to");
+        }
         self.apply(&changed)
     }
 

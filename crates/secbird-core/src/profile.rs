@@ -93,6 +93,11 @@ pub fn normalize_app(name: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceProfiles {
     pub active: String,
+    /// The profile that was active before one tied to programs was picked by hand (in the
+    /// editor or the tray menu). When one of those programs leaves the front, the device
+    /// goes back to it instead of staying on the game's profile (#99).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     pub profiles: BTreeMap<String, Profile>,
     /// Leave this device's lighting to another app, across every profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -127,6 +132,7 @@ impl Default for DeviceProfiles {
     fn default() -> Self {
         Self {
             active: DEFAULT_PROFILE.into(),
+            base: None,
             profiles: BTreeMap::from([(DEFAULT_PROFILE.into(), Profile::default())]),
             lighting_off: false,
             onboard: None,
@@ -261,8 +267,31 @@ impl DeviceProfiles {
         if !self.profiles.contains_key(name) {
             return Err(Error::NotFound(format!("profile '{name}'")));
         }
+        let tied = |p: &Self, n: &str| p.profiles.get(n).is_some_and(|p| !p.apps.is_empty());
+        if !tied(self, name) {
+            self.base = None;
+        } else if !tied(self, &self.active) {
+            self.base = Some(self.active.clone());
+        }
         self.active = name.into();
         Ok(())
+    }
+
+    /// A program tied to a profile just left the front. If the active profile is one tied
+    /// to programs (picked by hand) and none of them is in front now, go back to the
+    /// profile that was active before it. Returns whether the active profile changed.
+    pub fn leave_tied(&mut self, foreground: Option<&str>) -> bool {
+        let Some(active) = self.profiles.get(&self.active) else { return false };
+        if active.apps.is_empty() || foreground.is_some_and(|exe| active.apps.iter().any(|a| a == exe)) {
+            return false;
+        }
+        match self.base.take().filter(|b| self.profiles.contains_key(b)) {
+            Some(base) => {
+                self.active = base;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn delete(&mut self, name: &str) -> Result<()> {
@@ -337,6 +366,7 @@ impl Store {
         for (key, incoming) in other.devices {
             let target = self.devices.entry(key).or_insert_with(|| DeviceProfiles {
                 active: incoming.active.clone(),
+                base: None,
                 profiles: BTreeMap::new(),
                 lighting_off: incoming.lighting_off,
                 // The only copy of what the mouse's slot held before a "Save to mouse".
@@ -672,6 +702,33 @@ mod tests {
         assert_eq!(p.effective(Some("notepad.exe")), DEFAULT_PROFILE);
         assert_eq!(p.effective(None), DEFAULT_PROFILE);
         assert!(p.set_apps("Missing", &[]).is_err());
+    }
+
+    #[test]
+    fn leaving_a_game_goes_back_from_its_profile_picked_by_hand() {
+        let mut p = DeviceProfiles::default();
+        p.create("League").unwrap();
+        p.create("Work").unwrap();
+        p.set_apps("League", &["league of legends.exe".into()]).unwrap();
+        // Picked in the editor while on the desktop: the game's profile is live.
+        p.switch("League").unwrap();
+        assert_eq!(p.effective(None), "League");
+        // The game comes up and goes away again: back to Default.
+        assert!(!p.leave_tied(Some("league of legends.exe")));
+        assert!(p.leave_tied(None));
+        assert_eq!(p.active, DEFAULT_PROFILE);
+        assert!(!p.leave_tied(None));
+        // A profile tied to nothing, picked by hand, stays.
+        p.switch("Work").unwrap();
+        assert!(!p.leave_tied(None));
+        assert_eq!(p.active, "Work");
+        // From one game's profile to another's: back to the last untied one.
+        p.create("Valorant").unwrap();
+        p.set_apps("Valorant", &["valorant-win64-shipping.exe".into()]).unwrap();
+        p.switch("League").unwrap();
+        p.switch("Valorant").unwrap();
+        assert!(p.leave_tied(Some("notepad.exe")));
+        assert_eq!(p.active, "Work");
     }
 
     #[test]

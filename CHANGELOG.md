@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.6.2] - 2026-12-01
+
+### Fixed
+- A game's profile comes up when the game takes the front without Windows saying so: the tray
+  looks at the window in front again 2, 5 and 10 seconds after a change. Valorant's profile
+  only came up after an Alt+Tab (#99).
+- A game's profile picked by hand in the editor or the tray menu no longer stays on after the
+  game: when the game leaves the front, the device goes back to the profile from before (#99).
+- Basilisk V3 35K, V3 Pro 35K and V3 Pro 35K Xbox Edition: the underglow (LED 10) is offered as
+  a lighting zone. Thanks to InsaniaQuon for testing it (#65, #96).
+
 ## [0.6.1] - 2026-11-21
 
 ### Added

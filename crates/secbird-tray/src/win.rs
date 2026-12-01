@@ -66,6 +66,12 @@ const SETTLE_MS: u32 = 1500;
 /// one profile instead of one per window passed.
 const TIMER_FOREGROUND: usize = 4;
 const FOREGROUND_MS: u32 = 300;
+/// Then look again a few times: a game can take the front without Windows saying so, or
+/// its process can't be read yet (Valorant comes up behind its splash screen, #99). A look
+/// that finds nothing new sends nothing.
+const TIMER_FOREGROUND_AGAIN: usize = 10;
+const FOREGROUND_AGAIN_MS: [u32; 3] = [2_000, 5_000, 10_000];
+static FOREGROUND_AGAIN: AtomicUsize = AtomicUsize::new(0);
 /// Weekly firmware check (opt-in) and daily new-version check (on unless turned off):
 /// looked at every few hours, each runs when its time has passed.
 const TIMER_FIRMWARE: usize = 5;
@@ -632,6 +638,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             KillTimer(hwnd, TIMER_FOREGROUND);
             if with_app(|app| app.foreground_changed()).is_none() {
                 SetTimer(hwnd, TIMER_FOREGROUND, FOREGROUND_MS, None);
+            } else {
+                FOREGROUND_AGAIN.store(0, Ordering::Relaxed);
+                SetTimer(hwnd, TIMER_FOREGROUND_AGAIN, FOREGROUND_AGAIN_MS[0], None);
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_FOREGROUND_AGAIN => {
+            KillTimer(hwnd, TIMER_FOREGROUND_AGAIN);
+            with_app(|app| app.foreground_changed());
+            let next = FOREGROUND_AGAIN.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(&ms) = FOREGROUND_AGAIN_MS.get(next) {
+                SetTimer(hwnd, TIMER_FOREGROUND_AGAIN, ms - FOREGROUND_AGAIN_MS[next - 1], None);
             }
             0
         }
