@@ -63,15 +63,6 @@ fn battery_turn(tick: u32) -> bool {
     tick % BATTERY_EVERY == BATTERY_TICK
 }
 
-// Wireless devices get no regular resend (the traffic would keep them awake), only the rows
-// that changed. A keyboard can drop back to its own lighting without saying so: a DeathStalker
-// V2 Pro does after it was switched off and on, and showed its saved green while the tray kept
-// a 15 % battery bar on it, until a lock started the stream over. So when a wireless device has
-// just answered the battery read, its stream starts over there and then: the device is awake,
-// and the radio is in use for that read anyway. Other scenes, and a device that doesn't answer,
-// are left as they were. With replies, as at any start: sent without waiting for them, two of
-// the six rows got lost on the way to that keyboard and stayed dark.
-
 impl Default for Studio {
     fn default() -> Self {
         Studio {
@@ -235,6 +226,17 @@ impl Studio {
                 }
             }
             let resend = !wireless && tick.is_multiple_of(RESEND_EVERY);
+            // Wireless devices get no regular resend (the traffic would keep them awake), only
+            // the rows that changed. A keyboard can drop back to its own lighting without saying
+            // so: a DeathStalker V2 Pro does after it was switched off and on, and showed its
+            // saved green while the tray kept a 15 % battery bar on it, until a lock started the
+            // stream over. So when a wireless device has just answered the battery read, its
+            // stream starts over there and then: the device is awake, and the radio is in use for
+            // that read anyway. Other scenes, and a device that doesn't answer, are left as they
+            // were. With replies, as at any start: sent without waiting for them, two of the six
+            // rows got lost on the way to that keyboard and stayed dark. A scene with a battery
+            // layer therefore starts over once a minute even when the device never dropped back:
+            // nothing tells the two cases apart, and a start takes about 45 ms.
             let refresh = wireless && started && answered && battery_turn(tick);
             if started && !animated && !resend {
                 continue;
