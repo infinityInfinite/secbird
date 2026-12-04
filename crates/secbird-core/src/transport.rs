@@ -80,7 +80,9 @@ impl Transport for hidapi::HidDevice {
     }
 
     fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
-        Ok(hidapi::HidDevice::get_feature_report(self, buf)?)
+        // hidapi's Windows backend can count the report id byte on top of a full buffer
+        // (BlackWidow Chroma 0203 returns 92 for a 91-byte buffer, #101).
+        Ok(hidapi::HidDevice::get_feature_report(self, buf)?.min(buf.len()))
     }
 }
 

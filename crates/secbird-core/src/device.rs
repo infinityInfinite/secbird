@@ -280,7 +280,7 @@ fn transact(
     for _ in 0..retries {
         sleep(hid.read_delay());
         let mut reply = [0u8; REPORT_LEN + 1];
-        let n = hid.get_feature_report(&mut reply)?;
+        let n = hid.get_feature_report(&mut reply)?.min(reply.len());
         if n < REPORT_LEN {
             continue;
         }

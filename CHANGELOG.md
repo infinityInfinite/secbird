@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.6.3] - 2026-12-04
+
+### Fixed
+- The tray and the command line no longer crash when a BlackWidow Chroma (0203) is plugged in.
+  The keyboard's reply came back one byte longer than the buffer, and every command stopped there.
+  Thanks to BryanSmithDev for finding the cause (#101).
+- A wireless keyboard that goes back to its own lighting after being switched off and on gets the
+  RGB Studio scene again at the next battery read, when the scene has a battery layer. Thanks to
+  a3k7dotmd (#100).
+
 ## [0.6.2] - 2026-12-01
 
 ### Fixed
