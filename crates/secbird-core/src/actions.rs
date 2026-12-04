@@ -313,34 +313,77 @@ pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
     profiles.onboard = Some(save.clone());
     store.save()?;
 
-    for (key, original) in save.before.iter().filter(|(k, _)| !want.contains_key(*k)) {
-        let (input, layer) = crate::buttons::parse_setting_key(key)?;
-        dev.set_slot_input(slot, input, layer, original.parse()?)?;
+    let mut restore_failed: Vec<(String, crate::error::Error)> = Vec::new();
+    let to_restore: Vec<(String, String)> = save
+        .before
+        .iter()
+        .filter(|(k, _)| !want.contains_key(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (key, original) in to_restore {
+        let res = crate::buttons::parse_setting_key(&key)
+            .and_then(|(input, layer)| original.parse().map(|a| (input, layer, a)))
+            .and_then(|(input, layer, action)| dev.set_slot_input(slot, input, layer, action));
+        match res {
+            Ok(()) => {
+                save.before.remove(&key);
+            }
+            Err(e) => restore_failed.push((key, e)),
+        }
     }
     for (key, action) in &want {
         let (input, layer) = crate::buttons::parse_setting_key(key)?;
         dev.set_slot_input(slot, input, layer, action.parse()?)?;
     }
     let profiles = store.for_device(dev);
-    save.before.retain(|k, _| want.contains_key(k));
     save.profile = profiles.active.clone();
     save.buttons = want;
     profiles.onboard = Some(save);
     store.save()?;
+    if !restore_failed.is_empty() {
+        let detail: Vec<String> = restore_failed.iter().map(|(k, e)| format!("{k}: {e}")).collect();
+        return Err(crate::error::Error::Verify(format!(
+            "saved new remaps, but couldn't put back {} earlier button(s) ({})",
+            restore_failed.len(),
+            detail.join("; "),
+        )));
+    }
     Ok(slot)
 }
 
 /// Undo "Save to mouse": the on-board slot gets back what it held before. The live remaps
-/// stay as they are. Returns how many buttons were put back.
+/// stay as they are. Continues through every button even if one doesn't stick, keeping any
+/// failed buttons in the backup and reporting them at the end. Returns how many buttons
+/// were put back.
 pub fn put_back_onboard(dev: &Device, store: &mut Store) -> Result<usize> {
-    let Some(save) = store.for_device(dev).onboard.clone() else { return Ok(0) };
-    for (key, original) in &save.before {
-        let (input, layer) = crate::buttons::parse_setting_key(key)?;
-        dev.set_slot_input(save.slot, input, layer, original.parse()?)?;
+    let Some(mut save) = store.for_device(dev).onboard.clone() else { return Ok(0) };
+    let mut restored = 0;
+    let mut failed: Vec<(String, crate::error::Error)> = Vec::new();
+    let entries: Vec<(String, String)> = save.before.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (key, original) in entries {
+        let res = crate::buttons::parse_setting_key(&key)
+            .and_then(|(input, layer)| original.parse().map(|a| (input, layer, a)))
+            .and_then(|(input, layer, action)| dev.set_slot_input(save.slot, input, layer, action));
+        match res {
+            Ok(()) => {
+                save.before.remove(&key);
+                save.buttons.remove(&key);
+                restored += 1;
+            }
+            Err(e) => failed.push((key, e)),
+        }
     }
-    store.for_device(dev).onboard = None;
+    store.for_device(dev).onboard = if save.before.is_empty() { None } else { Some(save) };
     store.save()?;
-    Ok(save.before.len())
+    if !failed.is_empty() {
+        let detail: Vec<String> = failed.iter().map(|(k, e)| format!("{k}: {e}")).collect();
+        return Err(crate::error::Error::Verify(format!(
+            "couldn't put back {} button(s) ({})",
+            failed.len(),
+            detail.join("; "),
+        )));
+    }
+    Ok(restored)
 }
 
 /// One zone's outcome from [`sync_color`].

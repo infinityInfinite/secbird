@@ -729,9 +729,14 @@ impl FromStr for Action {
 impl Device {
     fn read_input(&self, slot: u8, input: Input, layer: Layer) -> Result<Action> {
         let (command, size, id) = input.command();
-        // Echo-match [slot, id] only: the Naga V3 Pro (00E8) does not always echo the
-        // layer byte in args[2] of 02:8C replies (observed on hardware).
-        let r = self.get_echo(command, size, &[slot, id, layer as u8], 2)?;
+        let args = [slot, id, layer as u8];
+        // Echo-match [slot, id] on mouse buttons (02:8C): wireless receivers can return a
+        // stale reply, and the Naga V3 Pro (00E8) does not always echo layer in args[2].
+        // Keyboard keys (02:8D) are not hardware-tested for echo, so keep plain reads there.
+        let r = match input {
+            Input::Button(_) => self.get_echo(command, size, &args, 2)?,
+            Input::Key(_) => self.get(command, size, &args)?,
+        };
         let a = r.args();
         Ok(Action::decode(a[3], [a[5], a[6], a[7], a[8], a[9]]))
     }
@@ -758,7 +763,10 @@ impl Device {
         }
         let mut args = vec![cmd::BUTTON_LIVE_SLOT, id, layer as u8, function, data_size];
         args.extend_from_slice(&data);
-        self.transact_echo(command, size, &args, 2)?;
+        match input {
+            Input::Button(_) => self.transact_echo(command, size, &args, 2)?,
+            Input::Key(_) => self.transact(command, size, &args)?,
+        };
         Ok(true)
     }
 
@@ -786,14 +794,17 @@ impl Device {
         // receive a stale reply on wireless receivers; echo-match and read back to verify.
         let mut got = None;
         for _ in 0..3 {
-            self.transact_slow_echo(command, size, &args, 2)?;
+            match input {
+                Input::Button(_) => self.transact_slow_echo(command, size, &args, 2)?,
+                Input::Key(_) => self.transact_slow(command, size, &args)?,
+            };
             let back = self.slot_input(slot, input, layer)?;
             if back == expected {
                 return Ok(());
             }
             got = Some(back);
         }
-        Err(Error::Unsupported(format!(
+        Err(Error::Verify(format!(
             "the device didn't keep {} in on-board slot {slot} (wrote {expected}, read {})",
             input.name(),
             got.map_or_else(|| "nothing".into(), |a| a.to_string()),

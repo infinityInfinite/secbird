@@ -2561,8 +2561,184 @@ mod tests {
             Sim::spec_for(MOUSE_PID),
         )
         .unwrap();
-        let err = dev2.set_slot_button(1, 5, Layer::Normal, f13).unwrap_err().to_string();
-        assert!(err.contains("didn't keep"), "{err}");
+        let err = dev2.set_slot_button(1, 5, Layer::Normal, f13).unwrap_err();
+        assert!(matches!(err, Error::Verify(_)), "{err:?}");
+        let msg = err.to_string();
+        assert!(msg.contains("didn't keep") && !msg.starts_with("unsupported:"), "{msg}");
+    }
+
+    /// Wraps a simulated keyboard so `02:0D`/`02:8D` replies do not echo `[slot, id]`
+    /// in `args[0..2]`, ensuring keyboard key remapping does not depend on echo bytes.
+    struct NonEchoingKeyTransport {
+        inner: Sim,
+    }
+
+    impl Transport for NonEchoingKeyTransport {
+        fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+            self.inner.send_feature_report(data)
+        }
+
+        fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+            let n = self.inner.get_feature_report(buf)?;
+            let cmd = Command::new(buf[7], buf[8]);
+            if cmd == cmd::KEY || cmd == cmd::KEY.get() {
+                buf[9] = 0xFF;
+                buf[10] = 0xFF;
+                let body: &[u8; REPORT_LEN] = buf[1..=REPORT_LEN].try_into().unwrap();
+                buf[89] = checksum(body);
+            }
+            Ok(n)
+        }
+
+        fn read_delay(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn keyboard_key_io_does_not_require_echo() {
+        use crate::buttons::{Action, Input, Layer};
+        let sim = Sim::keyboard();
+        let dev = Device::open(
+            Box::new(NonEchoingKeyTransport { inner: sim }),
+            KEYBOARD_PID,
+            0,
+            CString::new("sim:kb-noecho").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(KEYBOARD_PID),
+        )
+        .expect("keyboard opens");
+        let caps = Input::Key(30);
+        let esc = Action::Key { modifiers: 0, usage: 0x29 };
+        assert!(dev.input(caps, Layer::Normal).is_ok());
+        assert!(dev.set_input(caps, Layer::Normal, esc).unwrap());
+        assert_eq!(dev.input(caps, Layer::Normal).unwrap(), esc);
+    }
+
+    /// Drops on-board slot writes for a single button id (simulating a button whose
+    /// stored action doesn't match what was written during put-back/restore).
+    struct StickySlotButton {
+        inner: Sim,
+        block_id: Mutex<Option<u8>>,
+        fake_ok: Mutex<Option<[u8; REPORT_LEN]>>,
+    }
+
+    impl Transport for StickySlotButton {
+        fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+            let cmd = Command::new(data[7], data[8]);
+            let blocked = *self.block_id.lock().unwrap();
+            if cmd == cmd::BUTTON && data[9] >= 1 && Some(data[10]) == blocked {
+                let mut b = [0u8; REPORT_LEN];
+                b.copy_from_slice(&data[1..=REPORT_LEN]);
+                b[0] = 2; // Status::Success
+                b[88] = checksum(&b);
+                *self.fake_ok.lock().unwrap() = Some(b);
+                return Ok(());
+            }
+            self.inner.send_feature_report(data)
+        }
+
+        fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+            if let Some(rep) = self.fake_ok.lock().unwrap().take() {
+                buf[0] = 0;
+                buf[1..=REPORT_LEN].copy_from_slice(&rep);
+                return Ok(REPORT_LEN + 1);
+            }
+            self.inner.get_feature_report(buf)
+        }
+
+        fn read_delay(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn put_back_and_save_continue_when_one_button_does_not_stick() {
+        use crate::buttons::{Action, Layer};
+        use std::sync::Arc;
+        let sim = Sim::mouse();
+        let factory_back = Action::Mouse(4);
+        let factory_fwd = Action::Mouse(5);
+        let f13 = Action::Key { modifiers: 0, usage: 0x68 };
+        let f14 = Action::Key { modifiers: 0, usage: 0x69 };
+        let f15 = Action::Key { modifiers: 0, usage: 0x6A };
+
+        let block_id = Arc::new(Mutex::new(None::<u8>));
+        struct SharedBlock {
+            inner: StickySlotButton,
+            shared: Arc<Mutex<Option<u8>>>,
+        }
+        impl Transport for SharedBlock {
+            fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+                *self.inner.block_id.lock().unwrap() = *self.shared.lock().unwrap();
+                self.inner.send_feature_report(data)
+            }
+            fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+                self.inner.get_feature_report(buf)
+            }
+            fn read_delay(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+        let dev = Device::open(
+            Box::new(SharedBlock {
+                inner: StickySlotButton {
+                    inner: sim.clone(),
+                    block_id: Mutex::new(None),
+                    fake_ok: Mutex::new(None),
+                },
+                shared: Arc::clone(&block_id),
+            }),
+            MOUSE_PID,
+            0,
+            CString::new("sim:sticky").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(MOUSE_PID),
+        )
+        .unwrap();
+
+        let path = std::env::temp_dir().join(format!("secbird-sticky-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = crate::Store::load(&path).unwrap();
+
+        // Save two remapped buttons to slot 1.
+        crate::actions::set_button(&dev, &mut store, "side-back", Layer::Normal, Some(f13)).unwrap();
+        crate::actions::set_button(&dev, &mut store, "side-forward", Layer::Normal, Some(f14)).unwrap();
+        crate::actions::save_buttons_to_mouse(&dev, &mut store).unwrap();
+
+        // Now block writes to side-back (id 4), then put back: side-forward (id 5) must
+        // still be restored, while side-back is reported and kept in `save.before`.
+        *block_id.lock().unwrap() = Some(4);
+        let err = crate::actions::put_back_onboard(&dev, &mut store).unwrap_err();
+        assert!(matches!(err, Error::Verify(_)), "{err:?}");
+        assert!(err.to_string().contains("side-back"), "{err}");
+        assert_eq!(dev.slot_button(1, 5, Layer::Normal).unwrap(), factory_fwd);
+        assert_eq!(dev.slot_button(1, 4, Layer::Normal).unwrap(), f13);
+        let remaining = store.for_device(&dev).onboard.as_ref().unwrap();
+        assert!(remaining.before.contains_key("side-back"));
+        assert!(!remaining.before.contains_key("side-forward"));
+
+        // Save a new profile that drops both old remaps and remaps wheel (id 3):
+        // re-add side-forward to slot 1 first so both old buttons need restoring.
+        *block_id.lock().unwrap() = None;
+        crate::actions::save_buttons_to_mouse(&dev, &mut store).unwrap();
+        store.for_device(&dev).active_mut().buttons.clear();
+        crate::actions::set_button(&dev, &mut store, "wheel", Layer::Normal, Some(f15)).unwrap();
+
+        *block_id.lock().unwrap() = Some(4);
+        let err = crate::actions::save_buttons_to_mouse(&dev, &mut store).unwrap_err();
+        assert!(matches!(err, Error::Verify(_)), "{err:?}");
+        assert!(err.to_string().contains("side-back"), "{err}");
+        assert_eq!(dev.slot_button(1, 5, Layer::Normal).unwrap(), factory_fwd);
+        assert_eq!(dev.slot_button(1, 3, Layer::Normal).unwrap(), f15);
+        assert!(store.for_device(&dev).onboard.as_ref().unwrap().before.contains_key("side-back"));
+
+        // Once unblocked, put_back_onboard restores the remaining buttons cleanly.
+        *block_id.lock().unwrap() = None;
+        assert_eq!(crate::actions::put_back_onboard(&dev, &mut store).unwrap(), 2);
+        assert_eq!(dev.slot_button(1, 4, Layer::Normal).unwrap(), factory_back);
+        assert!(store.for_device(&dev).onboard.is_none());
+        let _ = std::fs::remove_file(&path);
     }
 
     #[test]

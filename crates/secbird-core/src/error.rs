@@ -11,6 +11,8 @@ pub enum Error {
     Unsupported(String),
     InvalidArg(String),
     Db(String),
+    /// A write was acknowledged by the device, but reading back did not match.
+    Verify(String),
     /// A Windows API call or system command failed.
     System(String),
 }
@@ -27,6 +29,7 @@ impl std::fmt::Display for Error {
             Error::Unsupported(s) => write!(f, "unsupported: {s}"),
             Error::InvalidArg(s) => write!(f, "invalid argument: {s}"),
             Error::Db(s) => write!(f, "device database: {s}"),
+            Error::Verify(s) => write!(f, "{s}"),
             Error::System(s) => write!(f, "{s}"),
         }
     }
