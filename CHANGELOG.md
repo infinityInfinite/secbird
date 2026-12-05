@@ -8,7 +8,7 @@
 
 ### Fixed
 - Naga V3 Pro (Wireless, `00E8`): uses interface 3 and standard polling (`00:85`), matching
-  its device report (`00:C0` returns `NotSupported`, #91).
+  its device report (`00:C0` returns `NotSupported`, #91, #102).
 - Mouse button remapping and "Save to mouse": reads and writes (`02:0C`/`02:8C`) now require
   replies to echo the requested `[slot, button]` bytes (avoiding stale replies on wireless
   receivers while accepting the Naga V3 Pro's `args[2]` reply byte), on-board slot writes

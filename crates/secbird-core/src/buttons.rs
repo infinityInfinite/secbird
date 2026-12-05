@@ -792,7 +792,7 @@ impl Device {
         args.extend_from_slice(&data);
         // Flash writes can acknowledge without persisting (as seen on macro writes) or
         // receive a stale reply on wireless receivers; echo-match and read back to verify.
-        let mut got = None;
+        let mut last = expected;
         for _ in 0..3 {
             match input {
                 Input::Button(_) => self.transact_slow_echo(command, size, &args, 2)?,
@@ -802,12 +802,11 @@ impl Device {
             if back == expected {
                 return Ok(());
             }
-            got = Some(back);
+            last = back;
         }
         Err(Error::Verify(format!(
-            "the device didn't keep {} in on-board slot {slot} (wrote {expected}, read {})",
-            input.name(),
-            got.map_or_else(|| "nothing".into(), |a| a.to_string()),
+            "the device didn't keep {} in on-board slot {slot} (wrote {expected}, read {last})",
+            setting_key(&input.name(), layer),
         )))
     }
 

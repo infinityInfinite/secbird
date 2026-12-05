@@ -155,9 +155,9 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: Vec<String>) -> Result<(), Error> {
-    if let Some(i) = args.iter().position(|a| matches!(a.as_str(), "-v" | "--verbose")) {
+    if args.iter().any(|a| matches!(a.as_str(), "-v" | "--verbose")) {
         secbird_core::device::set_trace(true);
-        args.remove(i);
+        args.retain(|a| !matches!(a.as_str(), "-v" | "--verbose"));
     }
     // -d takes a product id (0099), a device key (0099:AB1234C56789012) or a serial.
     let mut selector: Option<String> = None;

@@ -2474,6 +2474,7 @@ mod tests {
         )
         .expect("wrapper opens");
         let path = std::env::temp_dir().join(format!("secbird-stale-btn-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
         let mut store = crate::Store::load(&path).unwrap();
         crate::actions::set_button(&dev, &mut store, "side-forward", Layer::Normal, Some(f13)).unwrap();
         assert_eq!(crate::actions::save_buttons_to_mouse(&dev, &mut store).unwrap(), 1);
@@ -2613,6 +2614,8 @@ mod tests {
         assert!(dev.input(caps, Layer::Normal).is_ok());
         assert!(dev.set_input(caps, Layer::Normal, esc).unwrap());
         assert_eq!(dev.input(caps, Layer::Normal).unwrap(), esc);
+        dev.set_slot_input(1, caps, Layer::Normal, esc).unwrap();
+        assert_eq!(dev.slot_input(1, caps, Layer::Normal).unwrap(), esc);
     }
 
     /// Drops on-board slot writes for a single button id (simulating a button whose
@@ -2733,12 +2736,68 @@ mod tests {
         assert_eq!(dev.slot_button(1, 3, Layer::Normal).unwrap(), f15);
         assert!(store.for_device(&dev).onboard.as_ref().unwrap().before.contains_key("side-back"));
 
-        // Once unblocked, put_back_onboard restores the remaining buttons cleanly.
+        // restore_all_buttons must still reset live remaps even when an on-board button
+        // fails verification during put_back_onboard.
+        *block_id.lock().unwrap() = Some(4);
+        let err = crate::actions::restore_all_buttons(&dev, &mut store).unwrap_err();
+        assert!(matches!(err, Error::Verify(_)), "{err:?}");
+        assert!(store.for_device(&dev).active().buttons.is_empty(), "live remaps were cleared");
+        assert_eq!(dev.button(3, Layer::Normal).unwrap(), Action::Mouse(3), "live wheel button restored");
+
+        // Once unblocked, put_back_onboard restores the remaining on-board button cleanly.
         *block_id.lock().unwrap() = None;
-        assert_eq!(crate::actions::put_back_onboard(&dev, &mut store).unwrap(), 2);
+        assert_eq!(crate::actions::put_back_onboard(&dev, &mut store).unwrap(), 1);
         assert_eq!(dev.slot_button(1, 4, Layer::Normal).unwrap(), factory_back);
         assert!(store.for_device(&dev).onboard.is_none());
         let _ = std::fs::remove_file(&path);
+    }
+
+    /// Simulates the Naga V3 Pro (`00E8`) quirk where `02:8C` echoes `[slot, id]` in
+    /// `args[0..2]` but returns `1` in `args[2]` even when Normal layer (`0`) was queried.
+    struct MismatchedLayerEcho {
+        inner: Sim,
+    }
+
+    impl Transport for MismatchedLayerEcho {
+        fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+            self.inner.send_feature_report(data)
+        }
+
+        fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+            let n = self.inner.get_feature_report(buf)?;
+            let cmd = Command::new(buf[7], buf[8]);
+            if cmd == cmd::BUTTON.get() {
+                buf[11] = 1; // args[2] differs from requested layer 0
+                let body: &[u8; REPORT_LEN] = buf[1..=REPORT_LEN].try_into().unwrap();
+                buf[89] = checksum(body);
+            }
+            Ok(n)
+        }
+
+        fn read_delay(&self) -> Duration {
+            Duration::ZERO
+        }
+    }
+
+    #[test]
+    fn naga_v3_pro_button_io_accepts_mismatched_layer_echo() {
+        use crate::buttons::{Action, Layer};
+        let sim = Sim::mouse();
+        let dev = Device::open(
+            Box::new(MismatchedLayerEcho { inner: sim }),
+            MOUSE_PID,
+            0,
+            CString::new("sim:layer-echo").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(MOUSE_PID),
+        )
+        .unwrap();
+        let f13 = Action::Key { modifiers: 0, usage: 0x68 };
+        assert_eq!(dev.button(5, Layer::Normal).unwrap(), Action::Mouse(5));
+        assert!(dev.set_button(5, Layer::Normal, f13).unwrap());
+        assert_eq!(dev.button(5, Layer::Normal).unwrap(), f13);
+        dev.set_slot_button(1, 5, Layer::Normal, f13).unwrap();
+        assert_eq!(dev.slot_button(1, 5, Layer::Normal).unwrap(), f13);
     }
 
     #[test]
@@ -2769,6 +2828,7 @@ mod tests {
         assert_eq!(dev.polling_rate().unwrap(), 1000);
 
         let path = std::env::temp_dir().join(format!("secbird-nagav3-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
         let mut store = crate::Store::load(&path).unwrap();
         let f13 = Action::Key { modifiers: 0, usage: 0x68 };
         crate::actions::set_button(&dev, &mut store, "grid-1", Layer::Normal, Some(f13)).unwrap();

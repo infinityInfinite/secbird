@@ -258,29 +258,51 @@ fn keeps_a_left_click(dev: &Device, id: u8, layer: crate::buttons::Layer, action
     ))
 }
 
+fn is_transport_error(e: &crate::error::Error) -> bool {
+    matches!(e, crate::error::Error::Hid(_) | crate::error::Error::NoReply(_))
+}
+
+fn format_button_failure(key: &str, err: &crate::error::Error) -> String {
+    match err {
+        crate::error::Error::Verify(msg) => msg.clone(),
+        other => format!("{key}: {other}"),
+    }
+}
+
 /// Put every remapped button of the active profile back to what the mouse stores (Synapse's
 /// or the factory setting), on both layers, and forget the remaps so they aren't applied
-/// again. A "Save to mouse" is put back first, so this is a full way back. Returns how many
-/// buttons were restored.
+/// again. A "Save to mouse" is put back first, so this is a full way back; if an on-board
+/// button fails to stick, live remaps are still restored and the error is returned at the end.
+/// Returns how many buttons were restored.
 pub fn restore_all_buttons(dev: &Device, store: &mut Store) -> Result<usize> {
+    let mut onboard_err = None;
     if store.for_device(dev).onboard.is_some() {
-        put_back_onboard(dev, store)?;
+        if let Err(e) = put_back_onboard(dev, store) {
+            onboard_err = Some(e);
+        }
     }
     let keys: Vec<String> = store.for_device(dev).active().buttons.keys().cloned().collect();
     let mut restored = 0;
     let mut first_error = None;
     for key in keys {
-        match crate::buttons::parse_setting_key(&key).and_then(|(input, layer)| dev.reset_input(input, layer)) {
+        match store.for_device(dev).reset_button(&key, dev) {
             Ok(_) => {
                 store.for_device(dev).active_mut().buttons.remove(&key);
                 restored += 1;
             }
             Err(e) => {
+                let stop = is_transport_error(&e);
                 first_error.get_or_insert(e);
+                if stop {
+                    break;
+                }
             }
         }
     }
     store.save()?;
+    if let Some(e) = onboard_err {
+        return Err(e);
+    }
     match first_error {
         Some(e) if restored == 0 => Err(e),
         _ => Ok(restored),
@@ -328,22 +350,36 @@ pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
             Ok(()) => {
                 save.before.remove(&key);
             }
-            Err(e) => restore_failed.push((key, e)),
+            Err(e) => {
+                let stop = is_transport_error(&e);
+                restore_failed.push((key, e));
+                if stop {
+                    break;
+                }
+            }
         }
+    }
+    if restore_failed.iter().any(|(_, e)| is_transport_error(e)) {
+        store.for_device(dev).onboard = Some(save);
+        store.save()?;
+        let (_, err) = restore_failed.pop().unwrap();
+        return Err(err);
     }
     for (key, action) in &want {
         let (input, layer) = crate::buttons::parse_setting_key(key)?;
         dev.set_slot_input(slot, input, layer, action.parse()?)?;
     }
     let profiles = store.for_device(dev);
+    let had_remaps = !want.is_empty();
     save.profile = profiles.active.clone();
     save.buttons = want;
     profiles.onboard = Some(save);
     store.save()?;
     if !restore_failed.is_empty() {
-        let detail: Vec<String> = restore_failed.iter().map(|(k, e)| format!("{k}: {e}")).collect();
+        let detail: Vec<String> = restore_failed.iter().map(|(k, e)| format_button_failure(k, e)).collect();
+        let prefix = if had_remaps { "saved new remaps, but couldn't put back" } else { "couldn't put back" };
         return Err(crate::error::Error::Verify(format!(
-            "saved new remaps, but couldn't put back {} earlier button(s) ({})",
+            "{prefix} {} earlier button(s) ({})",
             restore_failed.len(),
             detail.join("; "),
         )));
@@ -370,13 +406,19 @@ pub fn put_back_onboard(dev: &Device, store: &mut Store) -> Result<usize> {
                 save.buttons.remove(&key);
                 restored += 1;
             }
-            Err(e) => failed.push((key, e)),
+            Err(e) => {
+                let stop = is_transport_error(&e);
+                failed.push((key, e));
+                if stop {
+                    break;
+                }
+            }
         }
     }
     store.for_device(dev).onboard = if save.before.is_empty() { None } else { Some(save) };
     store.save()?;
     if !failed.is_empty() {
-        let detail: Vec<String> = failed.iter().map(|(k, e)| format!("{k}: {e}")).collect();
+        let detail: Vec<String> = failed.iter().map(|(k, e)| format_button_failure(k, e)).collect();
         return Err(crate::error::Error::Verify(format!(
             "couldn't put back {} button(s) ({})",
             failed.len(),
