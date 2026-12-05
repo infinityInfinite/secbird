@@ -73,6 +73,8 @@ const PROBES: &[(&str, Command, u8, &[u8])] = &[
     ("firmware (full)", cmd::FIRMWARE_EXT.get(), cmd::FIRMWARE_EXT_SIZE, &[]),
     ("device mode", cmd::DEVICE_MODE.get(), cmd::DEVICE_MODE_SIZE, &[]),
     ("active on-board slot", cmd::ACTIVE_SLOT.get(), 1, &[]),
+    ("on-board slot count", cmd::PROFILE_COUNT.get(), cmd::PROFILE_COUNT_SIZE, &[]),
+    ("on-board slot ids", cmd::PROFILE_IDS.get(), cmd::PROFILE_IDS_SIZE, &[]),
     ("polling rate", cmd::POLLING.get(), cmd::POLLING_SIZE, &[]),
     ("polling rate (high speed)", cmd::POLLING_HS.get(), cmd::POLLING_HS_SIZE, &[]),
     ("dpi", cmd::DPI.get(), cmd::DPI_SIZE, &[cmd::NOSTORE]),

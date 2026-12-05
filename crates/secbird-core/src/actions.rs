@@ -258,29 +258,57 @@ fn keeps_a_left_click(dev: &Device, id: u8, layer: crate::buttons::Layer, action
     ))
 }
 
+fn is_transport_error(e: &crate::error::Error) -> bool {
+    matches!(e, crate::error::Error::Hid(_) | crate::error::Error::NoReply(_))
+}
+
+fn format_button_failure(key: &str, err: &crate::error::Error) -> String {
+    match err {
+        crate::error::Error::Verify(msg) => msg.clone(),
+        other => format!("{key}: {other}"),
+    }
+}
+
 /// Put every remapped button of the active profile back to what the mouse stores (Synapse's
 /// or the factory setting), on both layers, and forget the remaps so they aren't applied
-/// again. A "Save to mouse" is put back first, so this is a full way back. Returns how many
-/// buttons were restored.
+/// again. A "Save to mouse" is put back first, so this is a full way back; if an on-board
+/// button fails to stick, live remaps are still restored and the error is returned at the end.
+/// Returns how many buttons were restored.
 pub fn restore_all_buttons(dev: &Device, store: &mut Store) -> Result<usize> {
-    if store.for_device(dev).onboard.is_some() {
-        put_back_onboard(dev, store)?;
+    let mut onboard_errors: Vec<String> = Vec::new();
+    let saves = store.for_device(dev).all_onboard_saves();
+    for save in saves {
+        if let Err(e) = put_back_slot(dev, store, save.slot) {
+            let stop = is_transport_error(&e);
+            onboard_errors.push(format!("slot {}: {e}", save.slot));
+            if stop {
+                break;
+            }
+        }
     }
+    let onboard_err = (!onboard_errors.is_empty()).then(|| crate::error::Error::Verify(onboard_errors.join("; ")));
     let keys: Vec<String> = store.for_device(dev).active().buttons.keys().cloned().collect();
     let mut restored = 0;
     let mut first_error = None;
     for key in keys {
-        match crate::buttons::parse_setting_key(&key).and_then(|(input, layer)| dev.reset_input(input, layer)) {
+        match store.for_device(dev).reset_button(&key, dev) {
             Ok(_) => {
                 store.for_device(dev).active_mut().buttons.remove(&key);
                 restored += 1;
             }
             Err(e) => {
+                let stop = is_transport_error(&e);
                 first_error.get_or_insert(e);
+                if stop {
+                    break;
+                }
             }
         }
     }
     store.save()?;
+    if let Some(e) = onboard_err {
+        return Err(e);
+    }
     match first_error {
         Some(e) if restored == 0 => Err(e),
         _ => Ok(restored),
@@ -288,20 +316,28 @@ pub fn restore_all_buttons(dev: &Device, store: &mut Store) -> Result<usize> {
 }
 
 /// "Save to mouse": the active profile's button remaps go into the mouse's active on-board
-/// slot, so they work without Secretarybird. What each button held there before is kept
-/// first (once, so it stays Synapse's or the factory setting), and buttons an earlier save
-/// wrote that this profile doesn't remap go back to it. Returns the slot written.
+/// slot, so they work without Secretarybird. Returns the slot written.
 pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
+    save_buttons_to_slot(dev, store, dev.saved_slot())
+}
+
+/// Write the active profile's button remaps into an existing on-board slot `slot` (1-5).
+/// Only sends button assignments (`02:0C`), leaving the slot's 250-byte header untouched and
+/// never creating slots implicitly. What each button held there before is kept first (once,
+/// so it stays Synapse's or the factory setting), and buttons an earlier save wrote to that
+/// same slot that this profile doesn't remap go back to it. Other slots are left untouched.
+/// Returns the slot written.
+pub fn save_buttons_to_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<u8> {
     if dev.buttons().is_empty() {
         return Err(crate::error::Error::Unsupported(format!("{} keeps no button settings on board", dev.name())));
     }
-    let slot = dev.saved_slot();
-    if store.for_device(dev).onboard.as_ref().is_some_and(|o| o.slot != slot) {
-        put_back_onboard(dev, store)?;
+    let max = dev.max_onboard_slots();
+    if !(1..=max).contains(&slot) {
+        return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
     }
     let profiles = store.for_device(dev);
     let want = profiles.active().buttons.clone();
-    let mut save = profiles.onboard.clone().unwrap_or_default();
+    let mut save = profiles.onboard_save(slot).cloned().unwrap_or_default();
     // The backup goes to disk before anything is written to the mouse.
     for key in want.keys() {
         if !save.before.contains_key(key) {
@@ -310,37 +346,138 @@ pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
         }
     }
     save.slot = slot;
-    profiles.onboard = Some(save.clone());
+    profiles.set_onboard_save(save.clone());
     store.save()?;
 
-    for (key, original) in save.before.iter().filter(|(k, _)| !want.contains_key(*k)) {
-        let (input, layer) = crate::buttons::parse_setting_key(key)?;
-        dev.set_slot_input(slot, input, layer, original.parse()?)?;
+    let mut restore_failed: Vec<(String, crate::error::Error)> = Vec::new();
+    let to_restore: Vec<(String, String)> = save
+        .before
+        .iter()
+        .filter(|(k, _)| !want.contains_key(*k))
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (key, original) in to_restore {
+        let res = crate::buttons::parse_setting_key(&key)
+            .and_then(|(input, layer)| original.parse().map(|a| (input, layer, a)))
+            .and_then(|(input, layer, action)| dev.set_slot_input(slot, input, layer, action));
+        match res {
+            Ok(()) => {
+                save.before.remove(&key);
+            }
+            Err(e) => {
+                let stop = is_transport_error(&e);
+                restore_failed.push((key, e));
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+    if restore_failed.iter().any(|(_, e)| is_transport_error(e)) {
+        store.for_device(dev).set_onboard_save(save);
+        store.save()?;
+        let (_, err) = restore_failed.pop().unwrap();
+        return Err(err);
     }
     for (key, action) in &want {
         let (input, layer) = crate::buttons::parse_setting_key(key)?;
         dev.set_slot_input(slot, input, layer, action.parse()?)?;
     }
     let profiles = store.for_device(dev);
-    save.before.retain(|k, _| want.contains_key(k));
+    let had_remaps = !want.is_empty();
     save.profile = profiles.active.clone();
     save.buttons = want;
-    profiles.onboard = Some(save);
+    profiles.set_onboard_save(save);
     store.save()?;
+    if !restore_failed.is_empty() {
+        let detail: Vec<String> = restore_failed.iter().map(|(k, e)| format_button_failure(k, e)).collect();
+        let prefix = if had_remaps { "saved new remaps, but couldn't put back" } else { "couldn't put back" };
+        return Err(crate::error::Error::Verify(format!(
+            "{prefix} {} earlier button(s) ({})",
+            restore_failed.len(),
+            detail.join("; "),
+        )));
+    }
     Ok(slot)
 }
 
-/// Undo "Save to mouse": the on-board slot gets back what it held before. The live remaps
-/// stay as they are. Returns how many buttons were put back.
+/// Undo "Save to mouse" for the active (or last saved) slot. The live remaps stay as they are.
+/// Returns how many buttons were put back.
 pub fn put_back_onboard(dev: &Device, store: &mut Store) -> Result<usize> {
-    let Some(save) = store.for_device(dev).onboard.clone() else { return Ok(0) };
-    for (key, original) in &save.before {
-        let (input, layer) = crate::buttons::parse_setting_key(key)?;
-        dev.set_slot_input(save.slot, input, layer, original.parse()?)?;
+    let slot = {
+        let p = store.for_device(dev);
+        let active = dev.saved_slot();
+        if p.onboard_save(active).is_some() {
+            active
+        } else if let Some(o) = &p.onboard {
+            o.slot
+        } else if let Some(&first) = p.onboard_slots.keys().next() {
+            first
+        } else {
+            return Ok(0);
+        }
+    };
+    put_back_slot(dev, store, slot)
+}
+
+/// Undo "Save to mouse" for a specific on-board slot (1-5). Continues through every button
+/// even if one doesn't stick, keeping any failed buttons in the backup and reporting them at
+/// the end. Returns how many buttons were put back.
+pub fn put_back_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<usize> {
+    let max = dev.max_onboard_slots();
+    if !(1..=max).contains(&slot) {
+        return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
     }
-    store.for_device(dev).onboard = None;
+    let Some(mut save) = store.for_device(dev).onboard_save(slot).cloned() else { return Ok(0) };
+    let mut restored = 0;
+    let mut failed: Vec<(String, crate::error::Error)> = Vec::new();
+    let entries: Vec<(String, String)> = save.before.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+    for (key, original) in entries {
+        let res = crate::buttons::parse_setting_key(&key)
+            .and_then(|(input, layer)| original.parse().map(|a| (input, layer, a)))
+            .and_then(|(input, layer, action)| dev.set_slot_input(save.slot, input, layer, action));
+        match res {
+            Ok(()) => {
+                save.before.remove(&key);
+                save.buttons.remove(&key);
+                restored += 1;
+            }
+            Err(e) => {
+                let stop = is_transport_error(&e);
+                failed.push((key, e));
+                if stop {
+                    break;
+                }
+            }
+        }
+    }
+    if save.before.is_empty() {
+        store.for_device(dev).remove_onboard_save(slot);
+    } else {
+        store.for_device(dev).set_onboard_save(save);
+    }
     store.save()?;
-    Ok(save.before.len())
+    if !failed.is_empty() {
+        let detail: Vec<String> = failed.iter().map(|(k, e)| format_button_failure(k, e)).collect();
+        return Err(crate::error::Error::Verify(format!(
+            "couldn't put back {} button(s) ({})",
+            failed.len(),
+            detail.join("; "),
+        )));
+    }
+    Ok(restored)
+}
+
+/// Delete an on-board profile slot (`05:03`). Refuses if Secretarybird still holds a
+/// "Save to mouse" backup for that slot so the original Synapse or factory settings cannot
+/// be dropped without putting them back first.
+pub fn delete_onboard_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<()> {
+    if store.for_device(dev).onboard_save(slot).is_some() {
+        return Err(crate::error::Error::InvalidArg(format!(
+            "on-board slot {slot} has saved button remaps; put it back first before deleting"
+        )));
+    }
+    dev.delete_onboard_slot(slot)
 }
 
 /// One zone's outcome from [`sync_color`].

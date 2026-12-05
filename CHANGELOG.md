@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Multiple hardware on-board profile slots (1–5) on opted-in mice (`onboard_profiles` in
+  `devices.json`, hardware-verified on Naga V3 Pro `00E8`) without Razer Synapse: list,
+  create, switch, and delete slots (`05:80`, `05:81`, `05:02`, `05:03`, `05:04`/`05:84`,
+  `05:08`/`05:88`) from `secbird slot` / `secbird button save-to-mouse --slot N` and from
+  "Saved on the mouse" in the editor, with independent per-slot backups.
+- Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
+  replies to stderr for diagnosing device issues; serial replies are redacted.
+
+### Fixed
+- Naga V3 Pro (Wireless, `00E8`): uses interface 3 and standard polling (`00:85`), matching
+  its device report (`00:C0` returns `NotSupported`, #91, #102).
+- Mouse button remapping and "Save to mouse": reads and writes (`02:0C`/`02:8C`) now require
+  replies to echo the requested `[slot, button]` bytes (avoiding stale replies on wireless
+  receivers while accepting the Naga V3 Pro's `args[2]` reply byte), on-board slot writes
+  are read back and retried up to 3 times, and "Put back" continues through remaining buttons
+  and reports any that didn't stick at the end.
+
 ## [0.6.3] - 2026-12-04
 
 ### Fixed
