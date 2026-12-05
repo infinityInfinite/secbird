@@ -1596,7 +1596,7 @@ function cellView(key, name) {
       const act = slots.find(s => s.active) || slots[0];
       const mine = slots.find(s => s.saved && s.saved.profile === name);
       if (mine) return [esc(uiText('Slot')) + ` <span class="num">${mine.id}</span>` + (mine.saved.changed ? ` · <span class="unset">${esc(uiText('changed since'))}</span>` : '') + (slots.length > 1 ? ` <small>· ${plural(slots.length, 'slot')}</small>` : '')];
-      return [esc(uiText('Slot')) + ` <span class="num">${act.id}</span>` + (slots.length > 1 ? ` <small>· ${plural(slots.length, 'slot')}</small>` : ` · <span class="unset">${esc(uiText('Not saved'))}</span>`)];
+      return [esc(uiText('Slot')) + ` <span class="num">${act.id}</span>` + (slots.length > 1 ? ` <small>· ${plural(slots.length, 'slot')}</small>` : '') + ` · <span class="unset">${esc(uiText('Not saved'))}</span>`];
     }
     if (!o) return [`<span class="unset">${esc(uiText('Not saved'))}</span>`];
     if (o.profile !== name) return [`<span class="unset">${esc(uiText('Not this profile'))}</span>`];
@@ -3160,37 +3160,37 @@ function onboardEditor(box) {
   if (slots && slots.length) {
     const list = el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('On-board profile slots') }));
     slots.forEach(s => {
-      const title = `Slot ${s.id}` + (s.active ? ' · ' + uiText('Active') : '');
+      const title = uiText('Slot') + ` ${s.id}` + (s.active ? ' · ' + uiText('Active') : '');
       const sub = s.saved
         ? uiText`${s.saved.profile} (${plural(s.saved.count, 'remapped button')})` + (s.saved.changed ? ' · ' + uiText('changed since') : '')
         : (s.name || uiText('Factory or Synapse settings'));
       const btns = [];
       if (!s.active) {
-        btns.push(el('button', { className: 'ghost', textContent: uiText('Switch'), onclick: async e => {
+        btns.push(el('button', { className: 'ghost', ariaLabel: uiText`Switch to slot ${s.id}`, textContent: uiText('Switch'), onclick: async e => {
           e.target.disabled = true;
           try { done(await api('/api/onboard-slot', { action: 'use', slot: s.id }), uiText`Switched mouse to slot ${s.id}`); }
-          catch (err) { toast(err.message, true); e.target.disabled = false; }
+          catch (err) { fail(err, e.target); }
         } }));
       }
       btns.push(el('button', { className: 'ghost', textContent: s.saved && s.saved.profile === dev.active ? uiText('Save again') : uiText`Save ${dev.active} here`, onclick: async e => {
         if (!s.saved && !confirm(uiText`Write ${dev.active}'s button remaps into on-board slot ${s.id}? What it holds now is kept, and Put back restores it.`)) return;
         e.target.disabled = true;
         try { done(await api('/api/save-to-mouse', { slot: s.id }), uiText`${dev.active} saved to slot ${s.id}`); }
-        catch (err) { toast(err.message, true); e.target.disabled = false; }
+        catch (err) { fail(err, e.target); }
       } }));
       if (s.saved) {
-        btns.push(el('button', { className: 'ghost', textContent: uiText('Put back'), onclick: async e => {
+        btns.push(el('button', { className: 'ghost', ariaLabel: uiText`Put back slot ${s.id}`, textContent: uiText('Put back'), onclick: async e => {
           e.target.disabled = true;
           try { done(await api('/api/put-back', { slot: s.id }), uiText`Slot ${s.id} restored`); }
-          catch (err) { toast(err.message, true); e.target.disabled = false; }
+          catch (err) { fail(err, e.target); }
         } }));
       }
       if (slots.length > 1) {
-        btns.push(el('button', { className: 'ghost', disabled: Boolean(s.saved), title: s.saved ? uiText('Put back first before deleting') : '', textContent: uiText('Delete'), onclick: async e => {
+        btns.push(el('button', { className: 'ghost', ariaLabel: uiText`Delete slot ${s.id}`, disabled: Boolean(s.saved), title: s.saved ? uiText('Put back first before deleting') : '', textContent: uiText('Delete'), onclick: async e => {
           if (!confirm(uiText`Delete on-board slot ${s.id} from the mouse?`)) return;
           e.target.disabled = true;
           try { done(await api('/api/onboard-slot', { action: 'delete', slot: s.id }), uiText`Deleted slot ${s.id}`); }
-          catch (err) { toast(err.message, true); e.target.disabled = false; }
+          catch (err) { fail(err, e.target); }
         } }));
       }
       list.append(el('div', { className: 'edgroup' },
@@ -3203,8 +3203,8 @@ function onboardEditor(box) {
     if (next != null) {
       list.append(el('div', { className: 'row' }, el('button', { className: 'ghost', innerHTML: icon('plus') + uiText`Add slot ${next}`, onclick: async e => {
         e.target.disabled = true;
-        try { done(await api('/api/onboard-slot', { action: 'new', slot: next, name: 'Slot ' + next }), uiText`Created on-board slot ${next}`); }
-        catch (err) { toast(err.message, true); e.target.disabled = false; }
+        try { done(await api('/api/onboard-slot', { action: 'new', slot: next }), uiText`Created on-board slot ${next}`); }
+        catch (err) { fail(err, e.target); }
       } })));
     }
     box.append(list,
@@ -3960,7 +3960,7 @@ function renderSettings() {
         if (!confirm(uiText('Put every mouse button back to what the mouse stores?'))) return;
         try {
           const r = await api('/api/restore-all-buttons', {});
-          btnData = {}; onboardData = {}; btnFailed = {};
+          btnData = {}; onboardData = {}; onboardSlotsData = {}; maxSlotsData = {}; btnFailed = {};
           toast(r.results.map(x => x.error ? x.device + ': ' + x.error : x.device + ': ' + plural(x.restored, 'button') + uiText(' restored')).join(' · ') || uiText('No mouse with remappable buttons'), r.results.some(x => x.error));
           load();
         } catch (e) { toast(e.message, true); }
@@ -4133,7 +4133,7 @@ const updateTabsRow = scrollRow($('tabsRow')), updateProfilesRow = scrollRow($('
   new ResizeObserver(update).observe(rail);
   new MutationObserver(update).observe(rail, { childList: true });
 })();
-$('rescan').onclick = () => { btnData = {}; onboardData = {}; btnFailed = {}; macroData = {}; load('/api/rescan', {}); };
+$('rescan').onclick = () => { btnData = {}; onboardData = {}; onboardSlotsData = {}; maxSlotsData = {}; btnFailed = {}; macroData = {}; load('/api/rescan', {}); };
 // Coming back to the window: refresh, but leave an open editor alone.
 window.addEventListener('focus', () => { if (!sel) load(); });
 load();
