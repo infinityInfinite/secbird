@@ -299,11 +299,12 @@ impl SimState {
                 }
                 let slots = self.onboard_slots.as_mut().unwrap();
                 slots.entry(slot).or_insert_with(|| vec![0u8; cmd::PROFILE_HEADER_LEN]);
-                // Initialize new slot buttons from slot 1 defaults when missing.
+                // Initialize new slot buttons from an existing slot's defaults when missing.
+                let source_slot = slots.keys().copied().find(|&s| s != slot).unwrap_or(1);
                 let defaults: Vec<_> = self
                     .buttons
                     .iter()
-                    .filter(|((s, _, _), _)| *s == 1)
+                    .filter(|((s, _, _), _)| *s == source_slot)
                     .map(|((_, id, layer), &val)| ((*id, *layer), val))
                     .collect();
                 for ((id, layer), val) in defaults {
@@ -3066,6 +3067,76 @@ mod tests {
         crate::actions::delete_onboard_slot(&dev, &mut store, 2).unwrap();
         assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1]);
 
+        // Out-of-range slot numbers are rejected on put_back_slot.
+        assert!(matches!(crate::actions::put_back_slot(&dev, &mut store, 0), Err(Error::InvalidArg(_))));
+        assert!(matches!(crate::actions::put_back_slot(&dev, &mut store, 99), Err(Error::InvalidArg(_))));
+
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn onboard_slots_handles_naga_v3_pro_id_layout_and_failed_metadata() {
+        /// Models the Naga V3 Pro (`00E8`) replies: `05:81` returns `[05, 01, 00, 00, 00, 00]`
+        /// and `05:88`/`05:8C` return `Status::Failed` for unnamed/fixed-color slots.
+        struct NagaV3Slots {
+            inner: Sim,
+            reply: Mutex<Option<[u8; REPORT_LEN]>>,
+        }
+        impl Transport for NagaV3Slots {
+            fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+                let cmd = Command::new(data[7], data[8]);
+                if cmd == cmd::PROFILE_IDS.get() {
+                    let mut b = [0u8; REPORT_LEN];
+                    b[0] = 2; // Status::Success
+                    b[1] = data[2];
+                    b[5] = 6;
+                    b[6] = cmd.class;
+                    b[7] = cmd.id;
+                    b[8..14].copy_from_slice(&[5, 1, 0, 0, 0, 0]);
+                    b[88] = checksum(&b);
+                    *self.reply.lock().unwrap() = Some(b);
+                    return Ok(());
+                }
+                if cmd == cmd::PROFILE_NAME.get() || cmd == cmd::PROFILE_COLOR.get() {
+                    let mut b = [0u8; REPORT_LEN];
+                    b[0] = 3; // Status::Failed
+                    b[1] = data[2];
+                    b[5] = data[6];
+                    b[6] = cmd.class;
+                    b[7] = cmd.id;
+                    b[88] = checksum(&b);
+                    *self.reply.lock().unwrap() = Some(b);
+                    return Ok(());
+                }
+                self.inner.send_feature_report(data)
+            }
+            fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+                if let Some(rep) = self.reply.lock().unwrap().take() {
+                    buf[0] = 0;
+                    buf[1..=REPORT_LEN].copy_from_slice(&rep);
+                    return Ok(REPORT_LEN + 1);
+                }
+                self.inner.get_feature_report(buf)
+            }
+            fn read_delay(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        let dev = Device::open(
+            Box::new(NagaV3Slots { inner: Sim::naga(), reply: Mutex::new(None) }),
+            NAGA_PID,
+            0,
+            CString::new("sim:nagav3-slots").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(NAGA_PID),
+        )
+        .unwrap();
+        let slots = dev.onboard_slots().unwrap();
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].id, 1);
+        assert!(slots[0].active);
+        assert!(slots[0].name.is_empty());
+        assert!(slots[0].color.is_none());
     }
 }

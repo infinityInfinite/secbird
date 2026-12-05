@@ -98,8 +98,9 @@ impl Device {
     pub fn active_onboard_slot(&self) -> Result<u8> {
         let r = self.get(cmd::ACTIVE_SLOT, cmd::PROFILE_SLOT_SIZE, &[])?;
         let slot = r.args()[0];
-        if slot == 0 {
-            return Err(Error::Unsupported("device reported no active on-board slot".into()));
+        let max = self.max_onboard_slots();
+        if !(1..=max).contains(&slot) {
+            return Err(Error::Unsupported(format!("device reported out-of-range active on-board slot {slot}")));
         }
         Ok(slot)
     }
@@ -121,11 +122,12 @@ impl Device {
     pub fn onboard_slot_ids(&self) -> Result<Vec<u8>> {
         let r = self.get(cmd::PROFILE_IDS, cmd::PROFILE_IDS_SIZE, &[])?;
         let a = r.args();
+        let max = self.max_onboard_slots();
         let count = (a[0] as usize).min(a.len().saturating_sub(1));
         let mut ids: Vec<u8> = a[1..1 + count]
             .iter()
             .copied()
-            .filter(|&id| (1..=cmd::MAX_ONBOARD_SLOTS).contains(&id))
+            .filter(|&id| (1..=max).contains(&id))
             .collect();
         ids.sort_unstable();
         ids.dedup();
@@ -188,18 +190,42 @@ impl Device {
     }
 
     /// Every on-board profile slot currently on the device, with its name and active state.
+    /// Short-circuits `05:88` and `05:8C` probing on remaining slots if the firmware reports
+    /// them unsupported or stops answering, avoiding repeated timeouts.
     pub fn onboard_slots(&self) -> Result<Vec<OnboardSlot>> {
         let ids = self.onboard_slot_ids()?;
-        let active = self.active_onboard_slot().unwrap_or(1);
-        Ok(ids
-            .into_iter()
-            .map(|id| OnboardSlot {
-                id,
-                name: self.onboard_slot_name(id).unwrap_or_default(),
-                active: id == active,
-                color: self.onboard_slot_color(id).ok().map(|c| c.to_string()),
-            })
-            .collect())
+        let fallback = ids.first().copied().unwrap_or(1);
+        let active = self.active_onboard_slot().unwrap_or(fallback);
+        let mut read_names = true;
+        let mut read_colors = true;
+        let mut out = Vec::with_capacity(ids.len());
+        for id in ids {
+            let name = if read_names {
+                match self.onboard_slot_name(id) {
+                    Ok(n) => n,
+                    Err(Error::NoReply(_) | Error::Device { status: crate::proto::Status::NotSupported, .. }) => {
+                        read_names = false;
+                        String::new()
+                    }
+                    Err(_) => String::new(),
+                }
+            } else {
+                String::new()
+            };
+            let color = if read_colors {
+                match self.onboard_slot_color(id) {
+                    Ok(c) => Some(c.to_string()),
+                    Err(_) => {
+                        read_colors = false;
+                        None
+                    }
+                }
+            } else {
+                None
+            };
+            out.push(OnboardSlot { id, name, active: id == active, color });
+        }
+        Ok(out)
     }
 
     /// Create a new on-board profile slot (`05:02`) and optionally write its name (`05:08`).

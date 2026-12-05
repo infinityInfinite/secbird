@@ -356,11 +356,24 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
         true => dev.keys().into_iter().map(|(id, a)| (Input::Key(id), a)).collect(),
         false => dev.buttons().into_iter().map(|(id, a)| (Input::Button(id), a)).collect(),
     };
+    let hw_slots = if include_slots && dev.supports_onboard_slots() {
+        dev.onboard_slots().ok()
+    } else {
+        None
+    };
+    let active_slot = if keyboard {
+        1
+    } else {
+        hw_slots
+            .as_ref()
+            .and_then(|slots| slots.iter().find(|s| s.active).map(|s| s.id))
+            .unwrap_or_else(|| dev.active_onboard_slot().unwrap_or(1))
+    };
     let profiles = store.for_device(dev);
     let remapped = &profiles.active().buttons;
-    let onboard = profiles.onboard.as_ref();
-    // Before a "Save to mouse" the slot holds our remap; the original is in its backup.
-    let original = |key: &str| onboard.and_then(|o| o.before.get(key)).cloned();
+    let onboard_active = profiles.onboard_save(active_slot);
+    // Before a "Save to mouse" the active slot holds our remap; the original is in its backup.
+    let original = |key: &str| onboard_active.and_then(|o| o.before.get(key)).cloned();
     let list: Vec<Value> = inputs
         .into_iter()
         .map(|(input, normal)| {
@@ -369,7 +382,8 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
             let is_remapped = |layer| remapped.contains_key(&setting_key(&name, layer));
             // What the device itself holds: the live value unless the active profile remapped it.
             let saved = |layer, live: Option<String>| match is_remapped(layer) {
-                true => original(&setting_key(&name, layer)).or_else(|| dev.saved_input(input, layer).map(|a| a.to_string()).ok()),
+                true => original(&setting_key(&name, layer))
+                    .or_else(|| dev.slot_input(active_slot, input, layer).map(|a| a.to_string()).ok()),
                 false => live,
             };
             json!({
@@ -395,16 +409,7 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
         .into_iter()
         .map(|o| (o.slot.to_string(), save_json(&o)))
         .collect();
-    let hw_slots = if include_slots && dev.supports_onboard_slots() {
-        dev.onboard_slots().ok()
-    } else {
-        None
-    };
-    let active_slot = hw_slots.as_ref().and_then(|slots| slots.iter().find(|s| s.active).map(|s| s.id));
-    let onboard = active_slot
-        .and_then(|s| profiles.onboard_save(s))
-        .or(profiles.onboard.as_ref())
-        .map(save_json);
+    let onboard = onboard_active.or(profiles.onboard.as_ref()).map(save_json);
     let mut out = json!({
         "buttons": list,
         "onboard": onboard,

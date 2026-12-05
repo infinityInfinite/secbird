@@ -411,6 +411,8 @@ pub fn put_back_onboard(dev: &Device, store: &mut Store) -> Result<usize> {
             active
         } else if let Some(o) = &p.onboard {
             o.slot
+        } else if let Some(&first) = p.onboard_slots.keys().next() {
+            first
         } else {
             return Ok(0);
         }
@@ -422,6 +424,10 @@ pub fn put_back_onboard(dev: &Device, store: &mut Store) -> Result<usize> {
 /// even if one doesn't stick, keeping any failed buttons in the backup and reporting them at
 /// the end. Returns how many buttons were put back.
 pub fn put_back_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<usize> {
+    let max = dev.max_onboard_slots();
+    if !(1..=max).contains(&slot) {
+        return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
+    }
     let Some(mut save) = store.for_device(dev).onboard_save(slot).cloned() else { return Ok(0) };
     let mut restored = 0;
     let mut failed: Vec<(String, crate::error::Error)> = Vec::new();
