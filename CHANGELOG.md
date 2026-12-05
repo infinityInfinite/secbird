@@ -3,8 +3,9 @@
 ## [Unreleased]
 
 ### Added
-- Multiple hardware on-board profile slots (1–5) on supported mice without Razer Synapse:
-  list, create, switch, and delete slots (`05:80`, `05:81`, `05:02`, `05:03`, `05:04`/`05:84`,
+- Multiple hardware on-board profile slots (1–5) on opted-in mice (`onboard_profiles` in
+  `devices.json`, hardware-verified on Naga V3 Pro `00E8`) without Razer Synapse: list,
+  create, switch, and delete slots (`05:80`, `05:81`, `05:02`, `05:03`, `05:04`/`05:84`,
   `05:08`/`05:88`) from `secbird slot` / `secbird button save-to-mouse --slot N` and from
   "Saved on the mouse" in the editor, with independent per-slot backups.
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and

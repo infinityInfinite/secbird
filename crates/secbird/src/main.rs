@@ -896,9 +896,7 @@ fn slot_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Erro
         }
         ["delete", slot] => {
             let id = parse_slot(slot)?;
-            dev.delete_onboard_slot(id)?;
-            store.for_device(dev).remove_onboard_save(id);
-            store.save()?;
+            actions::delete_onboard_slot(dev, store, id)?;
             println!("Deleted on-board slot {id}");
             Ok(())
         }
@@ -1250,11 +1248,13 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
             println!("Per-key   {} rows x {} columns", m.rows, m.cols);
         }
     }
-    if let Ok(ids) = dev.onboard_slot_ids() {
-        if !ids.is_empty() {
-            let active = dev.active_onboard_slot().unwrap_or(1);
-            let list: Vec<String> = ids.iter().map(u8::to_string).collect();
-            println!("Slots     {} (slot {active} active, max {})", list.join(", "), dev.max_onboard_slots());
+    if dev.supports_onboard_slots() {
+        if let Ok(ids) = dev.onboard_slot_ids() {
+            if !ids.is_empty() {
+                let active = dev.active_onboard_slot().unwrap_or(1);
+                let list: Vec<String> = ids.iter().map(u8::to_string).collect();
+                println!("Slots     {} (slot {active} active, max {})", list.join(", "), dev.max_onboard_slots());
+            }
         }
     }
     println!("Profile   {}", store.for_device(dev).active);

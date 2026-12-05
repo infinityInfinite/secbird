@@ -321,11 +321,12 @@ pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
     save_buttons_to_slot(dev, store, dev.saved_slot())
 }
 
-/// Write the active profile's button remaps into on-board slot `slot` (1-5), creating the
-/// slot first if the mouse doesn't have it yet. What each button held there before is kept
-/// first (once, so it stays Synapse's or the factory setting), and buttons an earlier save
-/// wrote to that same slot that this profile doesn't remap go back to it. Other slots are
-/// left untouched. Returns the slot written.
+/// Write the active profile's button remaps into an existing on-board slot `slot` (1-5).
+/// Only sends button assignments (`02:0C`), leaving the slot's 250-byte header untouched and
+/// never creating slots implicitly. What each button held there before is kept first (once,
+/// so it stays Synapse's or the factory setting), and buttons an earlier save wrote to that
+/// same slot that this profile doesn't remap go back to it. Other slots are left untouched.
+/// Returns the slot written.
 pub fn save_buttons_to_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<u8> {
     if dev.buttons().is_empty() {
         return Err(crate::error::Error::Unsupported(format!("{} keeps no button settings on board", dev.name())));
@@ -333,16 +334,6 @@ pub fn save_buttons_to_slot(dev: &Device, store: &mut Store, slot: u8) -> Result
     let max = dev.max_onboard_slots();
     if !(1..=max).contains(&slot) {
         return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
-    }
-    let profile_name = store.for_device(dev).active.clone();
-    // Create the hardware slot if the device reports a slot list and doesn't have it yet;
-    // otherwise update its 250-byte header name (best-effort).
-    if let Ok(ids) = dev.onboard_slot_ids() {
-        if !ids.contains(&slot) {
-            dev.create_onboard_slot(slot, Some(&profile_name))?;
-        } else {
-            let _ = dev.set_onboard_slot_name(slot, &profile_name);
-        }
     }
     let profiles = store.for_device(dev);
     let want = profiles.active().buttons.clone();
@@ -469,6 +460,18 @@ pub fn put_back_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<usize>
         )));
     }
     Ok(restored)
+}
+
+/// Delete an on-board profile slot (`05:03`). Refuses if Secretarybird still holds a
+/// "Save to mouse" backup for that slot so the original Synapse or factory settings cannot
+/// be dropped without putting them back first.
+pub fn delete_onboard_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<()> {
+    if store.for_device(dev).onboard_save(slot).is_some() {
+        return Err(crate::error::Error::InvalidArg(format!(
+            "on-board slot {slot} has saved button remaps; put it back first before deleting"
+        )));
+    }
+    dev.delete_onboard_slot(slot)
 }
 
 /// One zone's outcome from [`sync_color`].
