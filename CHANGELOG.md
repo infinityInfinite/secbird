@@ -1,5 +1,20 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
+  replies to stderr for diagnosing device issues; serial replies are redacted.
+
+### Fixed
+- Naga V3 Pro (Wireless, `00E8`): uses interface 3 and standard polling (`00:85`), matching
+  its device report (`00:C0` returns `NotSupported`, #91, #102).
+- Mouse button remapping and "Save to mouse": reads and writes (`02:0C`/`02:8C`) now require
+  replies to echo the requested `[slot, button]` bytes (avoiding stale replies on wireless
+  receivers while accepting the Naga V3 Pro's `args[2]` reply byte), on-board slot writes
+  are read back and retried up to 3 times, and "Put back" continues through remaining buttons
+  and reports any that didn't stick at the end.
+
 ## [0.6.3] - 2026-12-04
 
 ### Fixed
