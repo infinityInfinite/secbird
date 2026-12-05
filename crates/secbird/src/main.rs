@@ -82,8 +82,8 @@ BUTTONS (mice with on-board button memory; add --hypershift for the HyperShift l
   button restore-all        Every remapped button back to its saved setting at once
                             (also puts back a save-to-mouse)
   button save-to-mouse [--slot N]
-                            Write this profile's remaps into an on-board slot (1-5, default
-                            active; creates the slot if needed); the slot's old settings are kept
+                            Write this profile's remaps into an existing on-board slot
+                            (1-5, default active; create extra slots with `slot new`)
   button put-back [--slot N]
                             Put the slot back to what it held before save-to-mouse
   slot [list]               Hardware on-board profile slots on the device (* = active)

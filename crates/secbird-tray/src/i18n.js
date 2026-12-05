@@ -620,11 +620,33 @@
     'Near the GPU': 'GPU 附近',
     'Right now': '当前',
     'Read from the laptop every 3 seconds while this section is open. The fans follow the performance mode; Secretarybird never sets their speed.': '打开此部分时，每 3 秒从笔记本读取一次。风扇随性能模式变化；Secretarybird 从不设置风扇转速。',
-    'The temperatures come from the laptop’s controller, which sits near the chips, so they read lower than the CPU’s own sensor.': '温度来自笔记本的控制器，它位于芯片附近，因此读数低于 CPU 自身的传感器。'
+    'The temperatures come from the laptop’s controller, which sits near the chips, so they read lower than the CPU’s own sensor.': '温度来自笔记本的控制器，它位于芯片附近，因此读数低于 CPU 自身的传感器。',
+    // On-board profile slots
+    'On-board profile slots': '板载配置槽位',
+    'Factory or Synapse settings': '出厂或雷云设置',
+    'Switch': '切换',
+    'Switch to slot {0}': '切换到槽位 {0}',
+    'Switched mouse to slot {0}': '已将鼠标切换到槽位 {0}',
+    'Save {0} here': '将 {0} 保存到此槽位',
+    'Write {0}\'s button remaps into on-board slot {1}? What it holds now is kept, and Put back restores it.': '要将 {0} 的按键重映射写入板载槽位 {1} 吗？当前内容会被保留，点击“恢复原设置”可还原。',
+    '{0} saved to slot {1}': '已将 {0} 保存到槽位 {1}',
+    'Put back': '恢复原设置',
+    'Put back slot {0}': '恢复槽位 {0} 的原设置',
+    'Slot {0} restored': '已恢复槽位 {0}',
+    'Delete slot {0}': '删除槽位 {0}',
+    'Put back first before deleting': '请先恢复原设置再删除',
+    'Delete on-board slot {0} from the mouse?': '要从鼠标删除板载槽位 {0} 吗？',
+    'Deleted slot {0}': '已删除槽位 {0}',
+    'Add slot {0}': '添加槽位 {0}',
+    'Created on-board slot {0}': '已创建板载槽位 {0}',
+    'The profile button on the mouse cycles through all created slots without any software running.': '无需运行任何软件，鼠标上的配置键会在所有已创建的槽位之间循环切换。',
+    'Lighting, DPI and the sleep timer are on the mouse already; saving writes this profile’s button remaps to the chosen slot.': '灯光、DPI 和休眠计时器已保存在鼠标上；此操作会将当前配置的按键重映射写入所选槽位。',
+    'This profile remaps no buttons, so saving it puts back anything saved before in that slot.': '此配置未重映射任何按键，保存时会恢复该槽位之前保存的原设置。',
+    '{0} ({1})': '{0}（{1}）'
   });
   const nouns = Object.freeze({
     zone: '个灯区', device: '个设备', button: '个按键', macro: '个宏',
-    profile: '个配置', game: '个游戏', key: '个按键',
+    profile: '个配置', game: '个游戏', key: '个按键', slot: '个槽位',
     'remapped button': '个已重映射按键', 'lighting zone': '个灯区', color: '种颜色', 'more key': '个其他按键'
   });
 
