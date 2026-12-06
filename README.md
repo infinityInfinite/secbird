@@ -15,7 +15,14 @@
 > Secretarybird is in beta and changes often. **Star** ⭐ and **Watch** 👀 the repo to hear when a
 > new release is out.
 
-A small, lightweight replacement for Razer Synapse on Windows. Set your Razer mouse,
+> [!WARNING]
+> **Only download Secretarybird from this repo's [Releases page](https://github.com/infinityInfinite/secbird/releases)
+> or [the website](https://infinityinfinite.github.io/secbird/).** Copies of this README have been
+> found on other GitHub accounts with download links to malware. Our files are named
+> `Secretarybird-Setup-<version>.exe` or `Secretarybird-<version>-portable.zip`, and their checksums
+> are in `SHA256SUMS.txt` on the same Releases page.
+
+An open-source Razer Synapse alternative for Windows: a small, lightweight replacement for Synapse. Set your Razer mouse,
 keyboard and other peripherals: lighting, DPI, polling rate, button remapping and profiles, without
 Synapse's background services, account, ads, pop-ups or restart prompts.
 
