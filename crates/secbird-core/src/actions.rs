@@ -328,12 +328,26 @@ pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
 /// same slot that this profile doesn't remap go back to it. Other slots are left untouched.
 /// Returns the slot written.
 pub fn save_buttons_to_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<u8> {
+    match dev.onboard_slot_list() {
+        Ok((max, ids)) => {
+            if !(1..=max).contains(&slot) {
+                return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
+            }
+            if !ids.is_empty() && !ids.contains(&slot) {
+                return Err(crate::error::Error::InvalidArg(format!(
+                    "on-board slot {slot} doesn't exist on the device; create it first with `slot new {slot}`"
+                )));
+            }
+        }
+        Err(_) => {
+            let max = dev.max_onboard_slots();
+            if !(1..=max).contains(&slot) {
+                return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
+            }
+        }
+    }
     if dev.buttons().is_empty() {
         return Err(crate::error::Error::Unsupported(format!("{} keeps no button settings on board", dev.name())));
-    }
-    let max = dev.max_onboard_slots();
-    if !(1..=max).contains(&slot) {
-        return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
     }
     let profiles = store.for_device(dev);
     let want = profiles.active().buttons.clone();
@@ -424,7 +438,7 @@ pub fn put_back_onboard(dev: &Device, store: &mut Store) -> Result<usize> {
 /// even if one doesn't stick, keeping any failed buttons in the backup and reporting them at
 /// the end. Returns how many buttons were put back.
 pub fn put_back_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<usize> {
-    let max = dev.max_onboard_slots();
+    let max = crate::commands::MAX_ONBOARD_SLOTS;
     if !(1..=max).contains(&slot) {
         return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
     }

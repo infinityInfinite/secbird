@@ -356,11 +356,13 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
         true => dev.keys().into_iter().map(|(id, a)| (Input::Key(id), a)).collect(),
         false => dev.buttons().into_iter().map(|(id, a)| (Input::Button(id), a)).collect(),
     };
-    let hw_slots = if include_slots && dev.supports_onboard_slots() {
-        dev.onboard_slots().ok()
+    let hw_info = if include_slots && dev.supports_onboard_slots() {
+        dev.onboard_slots_with_capacity().ok()
     } else {
         None
     };
+    let max_slots = hw_info.as_ref().map_or_else(|| dev.max_onboard_slots(), |(cap, _)| *cap);
+    let hw_slots = hw_info.map(|(_, slots)| slots);
     let active_slot = if keyboard {
         1
     } else {
@@ -414,7 +416,7 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
         "buttons": list,
         "onboard": onboard,
         "onboard_saves": onboard_saves,
-        "max_slots": dev.max_onboard_slots(),
+        "max_slots": max_slots,
     });
     if include_slots {
         let slots_val: Option<Vec<Value>> = hw_slots.map(|slots| {
