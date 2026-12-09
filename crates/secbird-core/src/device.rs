@@ -9,7 +9,37 @@ use hidapi::HidApi;
 use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::CString;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::OnceLock;
 use std::thread::sleep;
+
+static TRACE: AtomicBool = AtomicBool::new(false);
+static TRACE_ENV: OnceLock<bool> = OnceLock::new();
+
+/// Log every Protocol 2.5 request and reply to stderr (serial replies are redacted).
+/// Also enabled when `SECBIRD_TRACE` is set to a non-empty value other than `0`.
+pub fn set_trace(enabled: bool) {
+    TRACE.store(enabled, Ordering::Relaxed);
+}
+
+fn trace_enabled() -> bool {
+    TRACE.load(Ordering::Relaxed)
+        || *TRACE_ENV.get_or_init(|| {
+            std::env::var("SECBIRD_TRACE").is_ok_and(|v| !v.is_empty() && v != "0")
+        })
+}
+
+fn format_trace_reply(rep: &Report, note: &str) -> String {
+    if rep.command() == cmd::SERIAL.get() {
+        format!("[trace] <- Report[{:?} tx={:02X} cmd=00:82 <redacted>]{note}", rep.status(), rep.txid())
+    } else {
+        format!("[trace] <- {rep:?}{note}")
+    }
+}
+
+fn trace_reply(rep: &Report, note: &str) {
+    eprintln!("{}", format_trace_reply(rep, note));
+}
 
 /// Synapse retries reads up to 30 times (5 ms apart, see [`Transport::read_delay`]).
 const READ_RETRIES: u32 = 30;
@@ -134,20 +164,31 @@ impl Device {
         transact(self.transport.as_ref(), self.txid, command, size, args, READ_RETRIES, false, &[])
     }
 
-    /// [`Device::transact`] that only takes a reply echoing `args[..echo]`. A dock, or
-    /// Synapse talking to the same mouse, can hand back the reply to another request with
-    /// the same command (seen on a Naga V3 Pro on a Mouse Dock Pro). Asks again if no
-    /// reply fits.
-    pub(crate) fn transact_echo(&self, command: Command, size: u8, args: &[u8], echo: usize) -> Result<Report> {
+    fn transact_echo_retries(
+        &self,
+        command: Command,
+        size: u8,
+        args: &[u8],
+        echo: usize,
+        retries: u32,
+    ) -> Result<Report> {
         let echo = &args[..echo.min(args.len())];
         let mut result = Err(Error::NoReply(command));
         for _ in 0..ECHO_SENDS {
-            result = transact(self.transport.as_ref(), self.txid, command, size, args, READ_RETRIES, false, echo);
+            result = transact(self.transport.as_ref(), self.txid, command, size, args, retries, false, echo);
             if !matches!(result, Err(Error::NoReply(_))) {
                 break;
             }
         }
         result
+    }
+
+    /// [`Device::transact`] that only takes a reply echoing `args[..echo]`. A dock, or
+    /// Synapse talking to the same mouse, can hand back the reply to another request with
+    /// the same command (seen on a Naga V3 Pro on a Mouse Dock Pro). Asks again if no
+    /// reply fits.
+    pub(crate) fn transact_echo(&self, command: Command, size: u8, args: &[u8], echo: usize) -> Result<Report> {
+        self.transact_echo_retries(command, size, args, echo, READ_RETRIES)
     }
 
     /// [`Device::transact_echo`] for a GET.
@@ -189,6 +230,11 @@ impl Device {
     /// [`Device::transact`] for commands that write flash and answer slowly.
     pub(crate) fn transact_slow(&self, command: Command, size: u8, args: &[u8]) -> Result<Report> {
         transact(self.transport.as_ref(), self.txid, command, size, args, FLASH_RETRIES, false, &[])
+    }
+
+    /// [`Device::transact_slow`] that only takes a reply echoing `args[..echo]`.
+    pub(crate) fn transact_slow_echo(&self, command: Command, size: u8, args: &[u8], echo: usize) -> Result<Report> {
+        self.transact_echo_retries(command, size, args, echo, FLASH_RETRIES)
     }
 
     /// [`Device::transact`] with another transaction id (see [`DOCK_TXID`]).
@@ -273,6 +319,10 @@ fn transact(
     echo: &[u8],
 ) -> Result<Report> {
     let req = Report::request(txid, command, size, args);
+    let tracing = trace_enabled();
+    if tracing {
+        eprintln!("[trace] -> {req:?}");
+    }
     let mut buf = [0u8; REPORT_LEN + 1]; // byte 0 is the HID report id (0)
     buf[1..].copy_from_slice(&req.0);
     hid.send_feature_report(&buf)?;
@@ -288,6 +338,9 @@ fn transact(
         body.copy_from_slice(&reply[n - REPORT_LEN..n]);
         let rep = Report(body);
         if rep.command() != command || (exact && rep.txid() != txid) {
+            if tracing {
+                trace_reply(&rep, " (ignored: command/txid mismatch)");
+            }
             continue;
         }
         // The echo check only sorts out successful replies meant for another request. A
@@ -295,13 +348,22 @@ fn transact(
         // would turn "not supported" into a slow "no reply" after every resend.
         let status = rep.status();
         if !rep.args().starts_with(echo) && matches!(status, Status::Success | Status::Busy | Status::New) {
+            if tracing {
+                trace_reply(&rep, " (ignored: echo mismatch)");
+            }
             continue;
+        }
+        if tracing {
+            trace_reply(&rep, "");
         }
         match status {
             Status::Success => return Ok(rep),
             Status::Busy | Status::New => continue,
             status => return Err(Error::Device { cmd: command, status }),
         }
+    }
+    if tracing {
+        eprintln!("[trace] <- no reply for {command}");
     }
     Err(Error::NoReply(command))
 }
@@ -466,5 +528,35 @@ mod tests {
         assert_eq!(parse_serial(b"000000000000\0"), "");
         assert_eq!(parse_serial(&[0xFF; 22]), "");
         assert_eq!(parse_serial(b"AB\x01CD\0"), "");
+    }
+
+    #[test]
+    fn serial_trace_is_always_redacted() {
+        use super::format_trace_reply;
+        use crate::commands as cmd;
+        use crate::proto::Report;
+
+        for status in [0x01u8, 0x02, 0x03, 0x05] {
+            let mut raw = [0u8; 90];
+            raw[0] = status;
+            raw[1] = 0x1F;
+            raw[5] = cmd::SERIAL_SIZE;
+            raw[6] = cmd::SERIAL.get().class;
+            raw[7] = cmd::SERIAL.get().id;
+            raw[8..23].copy_from_slice(b"SECRET123456789");
+            let line = format_trace_reply(&Report(raw), "");
+            assert!(line.contains("<redacted>"), "{line}");
+            assert!(!line.contains("53 45 43"), "serial bytes leaked: {line}");
+        }
+
+        let mut other = [0u8; 90];
+        other[0] = 0x02;
+        other[1] = 0x1F;
+        other[5] = 1;
+        other[6] = cmd::ACTIVE_SLOT.get().class;
+        other[7] = cmd::ACTIVE_SLOT.get().id;
+        other[8] = 0x02;
+        let line = format_trace_reply(&Report(other), "");
+        assert!(!line.contains("<redacted>") && line.contains("05:84"), "{line}");
     }
 }
