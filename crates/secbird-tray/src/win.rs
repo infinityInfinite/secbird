@@ -15,7 +15,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
@@ -308,6 +308,7 @@ pub fn run() {
             }
         };
 
+        allow_dark_menus();
         let hinstance = GetModuleHandleW(null());
         let class = wide(CLASS_NAME);
         let wc = WNDCLASSW {
@@ -1261,12 +1262,22 @@ impl App {
             append(menu, MF_STRING | MF_GRAYED, 0, "No Razer devices found");
         }
         for dev in engine.devices() {
-            append(menu, MF_STRING | MF_GRAYED, 0, &engine.label(dev));
             let (names, active) = Engine::profiles(dev);
+            // A long list goes in a submenu, so Exit stays on screen (#107).
+            let target = if names.len() > INLINE_PROFILES {
+                let sub = CreatePopupMenu();
+                let label = format!("{}: {active}", engine.label(dev));
+                AppendMenuW(menu, MF_POPUP, sub as usize, wide(&label).as_ptr());
+                sub
+            } else {
+                append(menu, MF_STRING | MF_GRAYED, 0, &engine.label(dev));
+                menu
+            };
+            let indent = if target == menu { "    " } else { "" };
             for name in names {
                 let id = ID_PROFILE_BASE + self.profile_items.len() as u32;
                 let check = if name == active { MF_CHECKED } else { MF_UNCHECKED };
-                append(menu, MF_STRING | check, id as usize, &format!("    {name}"));
+                append(target, MF_STRING | check, id as usize, &format!("{indent}{name}"));
                 self.profile_items.push((dev.key(), name));
             }
         }
@@ -1361,6 +1372,27 @@ impl App {
 /// Open a web page in the default browser.
 fn open_url(url: &str) {
     unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+/// A device with more profiles than this lists them in a submenu.
+const INLINE_PROFILES: usize = 6;
+
+/// Draw the tray menu dark when Windows apps are set to dark. uxtheme's
+/// SetPreferredAppMode (ordinal 135, Windows 10 1903 and later) is undocumented, as
+/// for every Win32 app with dark menus; where it is missing the menu stays light.
+unsafe fn allow_dark_menus() {
+    let lib = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+    if lib.is_null() {
+        return;
+    }
+    if let Some(f) = GetProcAddress(lib, 135usize as *const u8) {
+        let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+        set_preferred_app_mode(1); // AllowDark: follow the Windows app theme
+    }
+    if let Some(f) = GetProcAddress(lib, 136usize as *const u8) {
+        let flush_menu_themes: unsafe extern "system" fn() = std::mem::transmute(f);
+        flush_menu_themes();
+    }
 }
 
 unsafe fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {

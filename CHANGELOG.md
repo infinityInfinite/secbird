@@ -3,10 +3,18 @@
 ## [Unreleased]
 
 ### Added
+- The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
+  screen (#107). The menu is dark when Windows apps are set to dark.
+- `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
+  on-board keymap commands on keyboards and keypads, learned from the Tartarus V2 Pro (#76, thanks
+  Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
+  answers. On the receiver it answers neither polling command, so the polling setting is gone
+  there instead of failing (#105).
 - Naga V3 Pro (Wireless, `00E8`): uses interface 3 and standard polling (`00:85`), matching
   its device report (`00:C0` returns `NotSupported`, #91, #102).
 - Mouse button remapping and "Save to mouse": reads and writes (`02:0C`/`02:8C`) now require

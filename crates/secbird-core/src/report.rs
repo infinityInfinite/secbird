@@ -97,6 +97,24 @@ const KEY_PROBES: &[(&str, Command, u8, &[u8])] = &[
     ("key A (live slot)", cmd::KEY.get(), cmd::KEY_SIZE, &[0, 31, 0]),
     ("key A (slot 1)", cmd::KEY.get(), cmd::KEY_SIZE, &[1, 31, 0]),
     ("key A HyperShift (slot 1)", cmd::KEY.get(), cmd::KEY_SIZE, &[1, 31, 1]),
+    // Synapse's on-board keymap form, from the Tartarus V2 Pro (#76, Jmatt110): "Get OBM
+    // Keymap" (02:B7), and key reads of profile 1 at size 0A. Keypads and older boards that
+    // refuse the size-50 reads above may answer these (#49, #58, #60, #77).
+    ("on-board keymap", Command::new(0x02, 0xB7), 0x01, &[]),
+    ("key A (keymap form)", cmd::KEY.get(), 0x0A, &[1, 31, 0]),
+    ("key 01 (keymap form)", cmd::KEY.get(), 0x0A, &[1, 0x01, 0]),
+];
+
+/// Scroll wheel reads for mice, live store 0 as the editor reads them, plus slot 1: the
+/// Basilisk V4 HyperSpeed (#105) and Naga V2 Pro (#108) show no wheel settings, and the raw
+/// replies say whether the command is refused or answered in a shape we don't expect.
+const SCROLL_PROBES: &[(&str, Command, u8, &[u8])] = &[
+    ("scroll mode", cmd::SCROLL_MODE.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("scroll mode (slot 1)", cmd::SCROLL_MODE.get(), cmd::SCROLL_SIZE, &[1]),
+    ("scroll mode (older)", cmd::SCROLL_MODE_OLD.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("scroll acceleration", cmd::SCROLL_ACCELERATION.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("smart-reel", cmd::SMART_REEL.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("wheel modes on", cmd::SCROLL_MODES_ENABLED.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
 ];
 
 /// Laptop fan and power reads (Synapse's thermal module, class 0D, and power class 07), for
@@ -229,6 +247,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
         };
     }
     let laptop = dev.spec.as_ref().is_none_or(|s| s.kind == crate::Kind::Laptop);
+    let mouse = dev.spec.as_ref().is_some_and(|s| s.kind == crate::Kind::Mouse);
     let keyboard = laptop || dev.spec.as_ref().is_some_and(|s| matches!(s.kind, crate::Kind::Keyboard | crate::Kind::Keypad));
     let run = |txid: u8, &(name, command, size, args): &(&'static str, Command, u8, &[u8])| {
         let sent = if txid == dev.txid { dev.transact(command, size, args) } else { dev.transact_as(txid, command, size, args) };
@@ -243,6 +262,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
     let probes = PROBES
         .iter()
         .chain(KEY_PROBES.iter().filter(|_| keyboard))
+        .chain(SCROLL_PROBES.iter().filter(|_| mouse))
         .chain(LAPTOP_PROBES.iter().filter(|_| laptop))
         .map(|p| run(dev.txid, p))
         .collect();
