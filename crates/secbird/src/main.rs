@@ -853,10 +853,11 @@ fn macro_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Err
 }
 
 fn slot_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
+    let max = secbird_core::commands::MAX_ONBOARD_SLOTS;
     let parse_slot = |s: &str| -> Result<u8, Error> {
-        let n: u8 = s.parse().map_err(|_| Error::InvalidArg(format!("bad slot '{s}': use 1 to {}", dev.max_onboard_slots())))?;
-        if !(1..=dev.max_onboard_slots()).contains(&n) {
-            return Err(Error::InvalidArg(format!("on-board slot {n}: use 1 to {}", dev.max_onboard_slots())));
+        let n: u8 = s.parse().map_err(|_| Error::InvalidArg(format!("bad slot '{s}': use 1 to {max}")))?;
+        if !(1..=max).contains(&n) {
+            return Err(Error::InvalidArg(format!("on-board slot {n}: use 1 to {max}")));
         }
         Ok(n)
     };
@@ -1249,11 +1250,11 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
         }
     }
     if dev.supports_onboard_slots() {
-        if let Ok(ids) = dev.onboard_slot_ids() {
+        if let Ok((cap, ids)) = dev.onboard_slot_list() {
             if !ids.is_empty() {
                 let active = dev.active_onboard_slot().unwrap_or(1);
                 let list: Vec<String> = ids.iter().map(u8::to_string).collect();
-                println!("Slots     {} (slot {active} active, max {})", list.join(", "), dev.max_onboard_slots());
+                println!("Slots     {} (slot {active} active, max {cap})", list.join(", "));
             }
         }
     }

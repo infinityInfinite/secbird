@@ -3441,11 +3441,14 @@ function actionLabel(a) {
 function applyButtonsReply(id, r) {
   btnData[id] = r.buttons;
   onboardData[id] = r.onboard;
-  maxSlotsData[id] = r.max_slots || 5;
   if (r.onboard_slots !== undefined) {
     onboardSlotsData[id] = r.onboard_slots || null;
-  } else if (onboardSlotsData[id] && r.onboard_saves) {
-    onboardSlotsData[id] = onboardSlotsData[id].map(s => ({ ...s, saved: r.onboard_saves[String(s.id)] || null }));
+    maxSlotsData[id] = r.max_slots || 5;
+  } else {
+    if (!maxSlotsData[id]) maxSlotsData[id] = r.max_slots || 5;
+    if (onboardSlotsData[id] && r.onboard_saves) {
+      onboardSlotsData[id] = onboardSlotsData[id].map(s => ({ ...s, saved: r.onboard_saves[String(s.id)] || null }));
+    }
   }
 }
 

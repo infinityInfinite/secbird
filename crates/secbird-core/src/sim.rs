@@ -288,7 +288,7 @@ impl SimState {
             }
             c if c == cmd::PROFILE_IDS.get() => {
                 let slots = self.onboard_slots.as_ref().unwrap();
-                let mut v = vec![slots.len() as u8];
+                let mut v = vec![cmd::MAX_ONBOARD_SLOTS];
                 v.extend(slots.keys().copied());
                 ok(v)
             }
@@ -3067,6 +3067,12 @@ mod tests {
         crate::actions::delete_onboard_slot(&dev, &mut store, 2).unwrap();
         assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1]);
 
+        // Saving to a deleted / non-existent slot is refused before touching button flash.
+        let err = crate::actions::save_buttons_to_slot(&dev, &mut store, 2).unwrap_err();
+        assert!(matches!(err, Error::InvalidArg(_)), "{err}");
+        assert!(err.to_string().contains("doesn't exist"), "{err}");
+        assert!(store.for_device(&dev).onboard_save(2).is_none());
+
         // Out-of-range slot numbers are rejected on put_back_slot.
         assert!(matches!(crate::actions::put_back_slot(&dev, &mut store, 0), Err(Error::InvalidArg(_))));
         assert!(matches!(crate::actions::put_back_slot(&dev, &mut store, 99), Err(Error::InvalidArg(_))));
@@ -3132,11 +3138,107 @@ mod tests {
             Sim::spec_for(NAGA_PID),
         )
         .unwrap();
-        let slots = dev.onboard_slots().unwrap();
+        let (cap, slots) = dev.onboard_slots_with_capacity().unwrap();
+        assert_eq!(cap, 5);
         assert_eq!(slots.len(), 1);
         assert_eq!(slots[0].id, 1);
         assert!(slots[0].active);
         assert!(slots[0].name.is_empty());
         assert!(slots[0].color.is_none());
+    }
+
+    #[test]
+    fn onboard_slot_name_ignores_stale_chunk_replies_and_waits_for_commit() {
+        /// Injects a stale slot-1 chunk reply ahead of slot-2's `05:88` read AND returns
+        /// `Status::Failed` once right after `05:08` chunk 3 finishes (modeling a mouse whose
+        /// flash commit completes just after the final chunk ACKs).
+        struct SlowNameCommit {
+            inner: Sim,
+            pending: Mutex<std::collections::VecDeque<[u8; REPORT_LEN]>>,
+            fail_next_slot2_read: std::sync::atomic::AtomicBool,
+            stale_once: std::sync::atomic::AtomicBool,
+        }
+        impl Transport for SlowNameCommit {
+            fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+                let cmd = Command::new(data[7], data[8]);
+                if cmd == cmd::PROFILE_NAME && data[9] == 2 && u16::from_be_bytes([data[10], data[11]]) == 0x00C0 {
+                    self.fail_next_slot2_read.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if cmd == cmd::PROFILE_NAME.get() && data[9] == 2 && u16::from_be_bytes([data[10], data[11]]) == 0 {
+                    if self.fail_next_slot2_read.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        let mut b = [0u8; REPORT_LEN];
+                        b[0] = 3; // Status::Failed while flash commits
+                        b[1] = data[2];
+                        b[5] = data[6];
+                        b[6] = cmd.class;
+                        b[7] = cmd.id;
+                        b[88] = checksum(&b);
+                        self.pending.lock().unwrap().push_back(b);
+                        return Ok(());
+                    }
+                    if self.stale_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        // Push a stale Success reply for slot 1 offset 0x00C0 (all zeros)
+                        // before the real slot-2 reply.
+                        let mut stale = [0u8; REPORT_LEN];
+                        stale[0] = 2; // Status::Success
+                        stale[1] = data[2];
+                        stale[5] = data[6];
+                        stale[6] = cmd.class;
+                        stale[7] = cmd.id;
+                        stale[8] = 1; // wrong slot (slot 1)
+                        stale[9] = 0x00;
+                        stale[10] = 0xC0; // wrong offset
+                        stale[88] = checksum(&stale);
+                        self.pending.lock().unwrap().push_back(stale);
+                    }
+                }
+                self.inner.send_feature_report(data)
+            }
+            fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+                if let Some(rep) = self.pending.lock().unwrap().pop_front() {
+                    buf[0] = 0;
+                    buf[1..=REPORT_LEN].copy_from_slice(&rep);
+                    return Ok(REPORT_LEN + 1);
+                }
+                self.inner.get_feature_report(buf)
+            }
+            fn read_delay(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        let dev = Device::open(
+            Box::new(SlowNameCommit {
+                inner: Sim::naga(),
+                pending: Mutex::new(std::collections::VecDeque::new()),
+                fail_next_slot2_read: std::sync::atomic::AtomicBool::new(false),
+                stale_once: std::sync::atomic::AtomicBool::new(true),
+            }),
+            NAGA_PID,
+            0,
+            CString::new("sim:slow-name").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(NAGA_PID),
+        )
+        .unwrap();
+
+        dev.create_onboard_slot(2, Some("secbird test")).unwrap();
+        let slots = dev.onboard_slots().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[1].id, 2);
+        assert_eq!(slots[1].name, "secbird test");
+    }
+
+    #[test]
+    fn onboard_slot_list_uses_firmware_capacity_byte() {
+        let mut spec = Sim::spec_for(NAGA_PID).unwrap();
+        spec.onboard_profiles = 4; // lower than the 05 byte the firmware reports in 05:81
+        let dev = Sim::naga().open(NAGA_PID, Some(spec)).unwrap();
+        let (cap, ids) = dev.onboard_slot_list().unwrap();
+        assert_eq!(cap, 5);
+        assert_eq!(ids, vec![1]);
+        // Creating slot 5 succeeds because 05:81 reported capacity 5.
+        dev.create_onboard_slot(5, None).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 5]);
     }
 }
