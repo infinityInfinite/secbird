@@ -4,7 +4,7 @@
 //! Only GET commands are sent. Nothing on the device changes.
 
 use crate::commands as cmd;
-use crate::db::{Db, RAZER_VID};
+use crate::db::{is_razer, Db};
 use crate::device::{Device, DOCK_LED, DOCK_TXID, TXID_CANDIDATES};
 use crate::error::Error;
 use crate::proto::Command;
@@ -172,7 +172,7 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
     let mut interfaces = Vec::new();
     let mut devices = Vec::new();
 
-    let mut infos: Vec<_> = api.device_list().filter(|d| d.vendor_id() == RAZER_VID).collect();
+    let mut infos: Vec<_> = api.device_list().filter(|d| is_razer(d.vendor_id(), d.product_id())).collect();
     infos.sort_by_key(|d| (d.product_id(), d.interface_number(), d.usage_page(), d.usage()));
     infos.dedup_by(|a, b| a.path() == b.path());
 

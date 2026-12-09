@@ -1,7 +1,7 @@
 //! Discovery and request/reply transport over HID feature reports.
 
 use crate::commands as cmd;
-use crate::db::{Db, DeviceSpec, Kind, RAZER_VID};
+use crate::db::{is_razer, Db, DeviceSpec, Kind};
 use crate::error::{Error, Result};
 use crate::proto::{Command, Report, Status, REPORT_LEN};
 use crate::transport::Transport;
@@ -379,7 +379,7 @@ pub struct Candidate {
 pub fn candidates(api: &HidApi) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = api
         .device_list()
-        .filter(|d| d.vendor_id() == RAZER_VID)
+        .filter(|d| is_razer(d.vendor_id(), d.product_id()))
         // Audio headsets only speak their own protocol, and only on the vendor collection.
         .filter(|d| !crate::headset::is_headset(d.product_id()) || (d.usage_page() == 0xFF14 && d.usage() == 1))
         .map(|d| Candidate {
