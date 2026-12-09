@@ -35,7 +35,7 @@ const WIRELESS_MOUSE_SPEC: &str = r#"{"pid":"FFF2","name":"Simulated Wireless Mo
 
 const NAGA_SPEC: &str = r#"{"pid":"FFF5","name":"Simulated Naga","kind":"mouse",
   "interface":0,"dpi":{"min":100,"max":30000,"step":50},"polling":"standard",
-  "leds":[{"name":"logo","id":4}],"wireless":true,"source":"simulator"}"#;
+  "leds":[{"name":"logo","id":4}],"wireless":true,"onboard_profiles":5,"source":"simulator"}"#;
 
 const OLD_KEYBOARD_SPEC: &str = r#"{"pid":"FFF4","name":"Simulated Keyboard (older)","kind":"keyboard",
   "interface":0,"polling":"standard","lighting":"standard",
@@ -156,6 +156,10 @@ pub struct SimState {
     /// Active on-board slot (`05:84`), when set. Lighting written to another slot is kept
     /// but not shown, like the DeathStalker V2 Pro in #37.
     pub active_slot: Option<u8>,
+    /// On-board profile slots (`05:*`): slot id (1-5) -> 250-byte header. `None` = no multi-slot support.
+    pub onboard_slots: Option<BTreeMap<u8, Vec<u8>>>,
+    /// Indicator LED colors for on-board slots (`05:0C`/`05:8C`).
+    pub onboard_colors: BTreeMap<u8, [u8; 3]>,
     /// On-device macro memory (`None` = no macros): id -> (header, steps). Sized like a Basilisk V3.
     pub macros: Option<BTreeMap<u16, SimMacro>>,
     /// Bytes freed by deleted macros, not reusable until the memory is compacted.
@@ -217,6 +221,8 @@ impl SimState {
             auto_sleep: None,
             auto_sleep_saved: None,
             active_slot: None,
+            onboard_slots: None,
+            onboard_colors: BTreeMap::new(),
             paired: Vec::new(),
             dock_light: None,
             battery: None,
@@ -258,6 +264,129 @@ impl SimState {
 
     fn hidden_slot(&self, store: u8) -> bool {
         store != 0 && self.active_slot.is_some_and(|slot| slot != store)
+    }
+
+    /// On-board profile slot commands (class 05, from Synapse 4's `obmEngine`).
+    fn handle_onboard(&mut self, c: Command, a: &[u8], size: u8) -> (Status, Vec<u8>) {
+        use Status::{Failed, NotSupported, Success};
+        let ok = |v: Vec<u8>| (Success, v);
+        if self.onboard_slots.is_none() {
+            return if c == cmd::ACTIVE_SLOT.get() {
+                match (self.active_slot, self.buttons.is_empty()) {
+                    (Some(slot), _) => ok(vec![slot]),
+                    (None, true) => (NotSupported, vec![]),
+                    (None, false) => ok(vec![1]),
+                }
+            } else {
+                (NotSupported, vec![])
+            };
+        }
+        match c {
+            c if c == cmd::PROFILE_COUNT.get() => {
+                let n = self.onboard_slots.as_ref().map_or(0, BTreeMap::len) as u8;
+                ok(vec![n])
+            }
+            c if c == cmd::PROFILE_IDS.get() => {
+                let slots = self.onboard_slots.as_ref().unwrap();
+                let mut v = vec![cmd::MAX_ONBOARD_SLOTS];
+                v.extend(slots.keys().copied());
+                ok(v)
+            }
+            cmd::PROFILE_CREATE => {
+                let slot = a[0];
+                if !(1..=cmd::MAX_ONBOARD_SLOTS).contains(&slot) {
+                    return (Failed, vec![]);
+                }
+                let slots = self.onboard_slots.as_mut().unwrap();
+                slots.entry(slot).or_insert_with(|| vec![0u8; cmd::PROFILE_HEADER_LEN]);
+                // Initialize new slot buttons from an existing slot's defaults when missing.
+                let source_slot = slots.keys().copied().find(|&s| s != slot).unwrap_or(1);
+                let defaults: Vec<_> = self
+                    .buttons
+                    .iter()
+                    .filter(|((s, _, _), _)| *s == source_slot)
+                    .map(|((_, id, layer), &val)| ((*id, *layer), val))
+                    .collect();
+                for ((id, layer), val) in defaults {
+                    self.buttons.entry((slot, id, layer)).or_insert(val);
+                }
+                ok(vec![slot])
+            }
+            cmd::PROFILE_DELETE => {
+                let slot = a[0];
+                let slots = self.onboard_slots.as_mut().unwrap();
+                if !slots.contains_key(&slot) || slots.len() <= 1 {
+                    return (Failed, vec![]);
+                }
+                slots.remove(&slot);
+                self.onboard_colors.remove(&slot);
+                self.buttons.retain(|(s, _, _), _| *s != slot);
+                if self.active_slot == Some(slot) {
+                    self.active_slot = slots.keys().next().copied();
+                }
+                ok(vec![slot])
+            }
+            c if c == cmd::ACTIVE_SLOT.get() => ok(vec![self.active_slot.unwrap_or(1)]),
+            cmd::ACTIVE_SLOT => {
+                let slot = a[0];
+                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
+                    return (Failed, vec![]);
+                }
+                self.active_slot = Some(slot);
+                ok(vec![slot])
+            }
+            c if c == cmd::PROFILE_NAME.get() => {
+                let slot = a[0];
+                let off = u16::from_be_bytes([a[1], a[2]]) as usize;
+                let n = (size as usize).saturating_sub(5);
+                let Some(head) = self.onboard_slots.as_ref().unwrap().get(&slot) else {
+                    return (Failed, vec![]);
+                };
+                if off + n > head.len() {
+                    return (Failed, vec![]);
+                }
+                let mut v = vec![slot, a[1], a[2], a[3], a[4]];
+                v.extend_from_slice(&head[off..off + n]);
+                ok(v)
+            }
+            cmd::PROFILE_NAME => {
+                let slot = a[0];
+                let off = u16::from_be_bytes([a[1], a[2]]) as usize;
+                let n = (size as usize).saturating_sub(5);
+                let Some(head) = self.onboard_slots.as_mut().unwrap().get_mut(&slot) else {
+                    return (Failed, vec![]);
+                };
+                if off + n > head.len() {
+                    return (Failed, vec![]);
+                }
+                head[off..off + n].copy_from_slice(&a[5..5 + n]);
+                ok(a[..size as usize].to_vec())
+            }
+            cmd::PROFILE_RESET => {
+                let slot = a[0];
+                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
+                    return (Failed, vec![]);
+                }
+                ok(vec![slot])
+            }
+            c if c == cmd::PROFILE_COLOR.get() => {
+                let slot = a[0];
+                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
+                    return (Failed, vec![]);
+                }
+                let [r, g, b] = self.onboard_colors.get(&slot).copied().unwrap_or([0xFF, 0xFF, 0xFF]);
+                ok(vec![slot, r, g, b])
+            }
+            cmd::PROFILE_COLOR => {
+                let slot = a[0];
+                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
+                    return (Failed, vec![]);
+                }
+                self.onboard_colors.insert(slot, [a[1], a[2], a[3]]);
+                ok(a[..4].to_vec())
+            }
+            _ => (NotSupported, vec![]),
+        }
     }
 
     /// Macro memory commands, like the Basilisk V3: ids 1-100, 90 KB.
@@ -416,11 +545,7 @@ impl SimState {
                 let ids = self.keys.keys().filter(|k| k.0 == a[0] && k.2 == a[1]).map(|k| k.1);
                 ok([a[0], a[1]].into_iter().chain(ids).collect())
             }
-            c if c == cmd::ACTIVE_SLOT.get() => match (self.active_slot, self.buttons.is_empty()) {
-                (Some(slot), _) => ok(vec![slot]),
-                (None, true) => (NotSupported, vec![]),
-                (None, false) => ok(vec![1]),
-            },
+            c if c.class == 0x05 => self.handle_onboard(c, a, size),
             c if c == cmd::POLLING.get() => ok(vec![self.polling_code]),
             cmd::POLLING => {
                 if cmd::polling_hz(a[0]).is_none() {
@@ -684,6 +809,8 @@ impl Sim {
         s.dpi = Some((800, 800));
         s.dpi_stages = Some((2, vec![(400, 400), (800, 800), (1000, 1000), (1300, 1300), (6400, 6400)]));
         s.macros = Some(BTreeMap::new());
+        s.active_slot = Some(1);
+        s.onboard_slots = Some(BTreeMap::from([(1, vec![0u8; cmd::PROFILE_HEADER_LEN])]));
         s.leds = vec![1, 4, 10];
         // The Basilisk V3's factory buttons, as read from the real mouse, in the live
         // slot and the active saved slot, both layers.
@@ -728,6 +855,8 @@ impl Sim {
         s.idle_seconds = Some(180);
         s.auto_sleep = Some(true);
         s.macros = Some(BTreeMap::new());
+        s.active_slot = Some(1);
+        s.onboard_slots = Some(BTreeMap::from([(1, vec![0u8; cmd::PROFILE_HEADER_LEN])]));
         s.leds = vec![4];
         // A HyperScroll wheel as a Naga V3 Pro showed it: tactile, all modes in the cycle,
         // acceleration and Smart-Reel off at medium.
@@ -2838,5 +2967,278 @@ mod tests {
         assert_eq!(dev.slot_button(1, 0x80, Layer::Normal).unwrap(), f13);
         assert_eq!(crate::actions::put_back_onboard(&dev, &mut store).unwrap(), 2);
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn onboard_slot_lifecycle() {
+        let dev = Sim::naga().open(NAGA_PID, Sim::spec_for(NAGA_PID)).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1]);
+        assert_eq!(dev.active_onboard_slot().unwrap(), 1);
+        assert!(dev.delete_onboard_slot(1).is_err(), "cannot delete last slot");
+
+        dev.create_onboard_slot(2, Some("MMO Raid")).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 2]);
+        assert_eq!(dev.onboard_slot_name(2).unwrap(), "MMO Raid");
+
+        dev.set_active_onboard_slot(2).unwrap();
+        assert_eq!(dev.active_onboard_slot().unwrap(), 2);
+        let slots = dev.onboard_slots().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert!(!slots[0].active);
+        assert!(slots[1].active);
+        assert_eq!(slots[1].name, "MMO Raid");
+
+        // Deleting the active slot switches to another existing slot first.
+        dev.delete_onboard_slot(2).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1]);
+        assert_eq!(dev.active_onboard_slot().unwrap(), 1);
+    }
+
+    #[test]
+    fn save_buttons_to_multiple_slots_independently() {
+        use crate::buttons::{Action, Layer};
+        let sim = Sim::naga();
+        // Seed slot 1 with a Synapse-style header (non-zero GUID, owner, and hash) so we
+        // can verify that saving buttons to slot 1 leaves its header untouched.
+        {
+            let mut st = sim.state();
+            let mut h = vec![0u8; cmd::PROFILE_HEADER_LEN];
+            h[..16].copy_from_slice(&[0xAB; 16]);
+            h[16..23].copy_from_slice(b"Synapse");
+            h[116..122].copy_from_slice(b"owner!");
+            h[244..250].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+            st.onboard_slots.as_mut().unwrap().insert(1, h);
+        }
+        let dev = sim.open(NAGA_PID, Sim::spec_for(NAGA_PID)).unwrap();
+        assert!(dev.supports_onboard_slots());
+        assert!(!Sim::mouse().open(MOUSE_PID, Sim::spec_for(MOUSE_PID)).unwrap().supports_onboard_slots());
+
+        let path = std::env::temp_dir().join(format!("secbird-multislot-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut store = crate::Store::load(&path).unwrap();
+
+        let key_u = Action::Key { modifiers: 0, usage: 0x18 };
+        let key_p = Action::Key { modifiers: 0, usage: 0x13 };
+
+        // Save Default (grid-1 -> u) to slot 1: must NOT touch slot 1's header or create slots.
+        crate::actions::set_button(&dev, &mut store, "grid-1", Layer::Normal, Some(key_u)).unwrap();
+        assert_eq!(crate::actions::save_buttons_to_slot(&dev, &mut store, 1).unwrap(), 1);
+        assert_eq!(dev.slot_button(1, 0x40, Layer::Normal).unwrap(), key_u);
+        {
+            let st = sim.state();
+            let h = &st.onboard_slots.as_ref().unwrap()[&1];
+            assert_eq!(&h[..16], &[0xAB; 16], "GUID preserved on save");
+            assert_eq!(&h[116..122], b"owner!", "owner preserved on save");
+            assert_eq!(&h[244..250], &[1, 2, 3, 4, 5, 6], "hash preserved on save");
+        }
+        // Renaming slot 1 explicitly also preserves GUID, owner and hash.
+        dev.set_onboard_slot_name(1, "Renamed").unwrap();
+        {
+            let st = sim.state();
+            let h = &st.onboard_slots.as_ref().unwrap()[&1];
+            assert_eq!(&h[..16], &[0xAB; 16], "GUID preserved on rename");
+            assert_eq!(&h[116..122], b"owner!", "owner preserved on rename");
+            assert_eq!(&h[244..250], &[1, 2, 3, 4, 5, 6], "hash preserved on rename");
+        }
+        assert_eq!(dev.onboard_slot_name(1).unwrap(), "Renamed");
+
+        // Explicitly create slot 2, then save a second software profile "Raid" (grid-1 -> p) to it.
+        dev.create_onboard_slot(2, Some("Raid")).unwrap();
+        store.for_device(&dev).create("Raid").unwrap();
+        store.for_device(&dev).switch("Raid").unwrap();
+        crate::actions::set_button(&dev, &mut store, "grid-1", Layer::Normal, Some(key_p)).unwrap();
+        assert_eq!(crate::actions::save_buttons_to_slot(&dev, &mut store, 2).unwrap(), 2);
+
+        // Slot 1 still has Default's remap; slot 2 has Raid's remap and name.
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 2]);
+        assert_eq!(dev.onboard_slot_name(2).unwrap(), "Raid");
+        assert_eq!(dev.slot_button(1, 0x40, Layer::Normal).unwrap(), key_u);
+        assert_eq!(dev.slot_button(2, 0x40, Layer::Normal).unwrap(), key_p);
+
+        // Deleting a slot with an active save is refused until Put back is run.
+        let err = crate::actions::delete_onboard_slot(&dev, &mut store, 2).unwrap_err();
+        assert!(err.to_string().contains("put it back first"), "{err}");
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 2]);
+
+        // Putting back slot 2 leaves slot 1 intact, and then slot 2 can be deleted cleanly.
+        assert_eq!(crate::actions::put_back_slot(&dev, &mut store, 2).unwrap(), 1);
+        assert_eq!(dev.slot_button(1, 0x40, Layer::Normal).unwrap(), key_u);
+        assert_ne!(dev.slot_button(2, 0x40, Layer::Normal).unwrap(), key_p);
+        crate::actions::delete_onboard_slot(&dev, &mut store, 2).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1]);
+
+        // Saving to a deleted / non-existent slot is refused before touching button flash.
+        let err = crate::actions::save_buttons_to_slot(&dev, &mut store, 2).unwrap_err();
+        assert!(matches!(err, Error::InvalidArg(_)), "{err}");
+        assert!(err.to_string().contains("doesn't exist"), "{err}");
+        assert!(store.for_device(&dev).onboard_save(2).is_none());
+
+        // Out-of-range slot numbers are rejected on put_back_slot.
+        assert!(matches!(crate::actions::put_back_slot(&dev, &mut store, 0), Err(Error::InvalidArg(_))));
+        assert!(matches!(crate::actions::put_back_slot(&dev, &mut store, 99), Err(Error::InvalidArg(_))));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn onboard_slots_handles_naga_v3_pro_id_layout_and_failed_metadata() {
+        /// Models the Naga V3 Pro (`00E8`) replies: `05:81` returns `[05, 01, 00, 00, 00, 00]`
+        /// and `05:88`/`05:8C` return `Status::Failed` for unnamed/fixed-color slots.
+        struct NagaV3Slots {
+            inner: Sim,
+            reply: Mutex<Option<[u8; REPORT_LEN]>>,
+        }
+        impl Transport for NagaV3Slots {
+            fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+                let cmd = Command::new(data[7], data[8]);
+                if cmd == cmd::PROFILE_IDS.get() {
+                    let mut b = [0u8; REPORT_LEN];
+                    b[0] = 2; // Status::Success
+                    b[1] = data[2];
+                    b[5] = 6;
+                    b[6] = cmd.class;
+                    b[7] = cmd.id;
+                    b[8..14].copy_from_slice(&[5, 1, 0, 0, 0, 0]);
+                    b[88] = checksum(&b);
+                    *self.reply.lock().unwrap() = Some(b);
+                    return Ok(());
+                }
+                if cmd == cmd::PROFILE_NAME.get() || cmd == cmd::PROFILE_COLOR.get() {
+                    let mut b = [0u8; REPORT_LEN];
+                    b[0] = 3; // Status::Failed
+                    b[1] = data[2];
+                    b[5] = data[6];
+                    b[6] = cmd.class;
+                    b[7] = cmd.id;
+                    b[88] = checksum(&b);
+                    *self.reply.lock().unwrap() = Some(b);
+                    return Ok(());
+                }
+                self.inner.send_feature_report(data)
+            }
+            fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+                if let Some(rep) = self.reply.lock().unwrap().take() {
+                    buf[0] = 0;
+                    buf[1..=REPORT_LEN].copy_from_slice(&rep);
+                    return Ok(REPORT_LEN + 1);
+                }
+                self.inner.get_feature_report(buf)
+            }
+            fn read_delay(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        let dev = Device::open(
+            Box::new(NagaV3Slots { inner: Sim::naga(), reply: Mutex::new(None) }),
+            NAGA_PID,
+            0,
+            CString::new("sim:nagav3-slots").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(NAGA_PID),
+        )
+        .unwrap();
+        let (cap, slots) = dev.onboard_slots_with_capacity().unwrap();
+        assert_eq!(cap, 5);
+        assert_eq!(slots.len(), 1);
+        assert_eq!(slots[0].id, 1);
+        assert!(slots[0].active);
+        assert!(slots[0].name.is_empty());
+        assert!(slots[0].color.is_none());
+    }
+
+    #[test]
+    fn onboard_slot_name_ignores_stale_chunk_replies_and_waits_for_commit() {
+        /// Injects a stale slot-1 chunk reply ahead of slot-2's `05:88` read AND returns
+        /// `Status::Failed` once right after `05:08` chunk 3 finishes (modeling a mouse whose
+        /// flash commit completes just after the final chunk ACKs).
+        struct SlowNameCommit {
+            inner: Sim,
+            pending: Mutex<std::collections::VecDeque<[u8; REPORT_LEN]>>,
+            fail_next_slot2_read: std::sync::atomic::AtomicBool,
+            stale_once: std::sync::atomic::AtomicBool,
+        }
+        impl Transport for SlowNameCommit {
+            fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+                let cmd = Command::new(data[7], data[8]);
+                if cmd == cmd::PROFILE_NAME && data[9] == 2 && u16::from_be_bytes([data[10], data[11]]) == 0x00C0 {
+                    self.fail_next_slot2_read.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                if cmd == cmd::PROFILE_NAME.get() && data[9] == 2 && u16::from_be_bytes([data[10], data[11]]) == 0 {
+                    if self.fail_next_slot2_read.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        let mut b = [0u8; REPORT_LEN];
+                        b[0] = 3; // Status::Failed while flash commits
+                        b[1] = data[2];
+                        b[5] = data[6];
+                        b[6] = cmd.class;
+                        b[7] = cmd.id;
+                        b[88] = checksum(&b);
+                        self.pending.lock().unwrap().push_back(b);
+                        return Ok(());
+                    }
+                    if self.stale_once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                        // Push a stale Success reply for slot 1 offset 0x00C0 (all zeros)
+                        // before the real slot-2 reply.
+                        let mut stale = [0u8; REPORT_LEN];
+                        stale[0] = 2; // Status::Success
+                        stale[1] = data[2];
+                        stale[5] = data[6];
+                        stale[6] = cmd.class;
+                        stale[7] = cmd.id;
+                        stale[8] = 1; // wrong slot (slot 1)
+                        stale[9] = 0x00;
+                        stale[10] = 0xC0; // wrong offset
+                        stale[88] = checksum(&stale);
+                        self.pending.lock().unwrap().push_back(stale);
+                    }
+                }
+                self.inner.send_feature_report(data)
+            }
+            fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+                if let Some(rep) = self.pending.lock().unwrap().pop_front() {
+                    buf[0] = 0;
+                    buf[1..=REPORT_LEN].copy_from_slice(&rep);
+                    return Ok(REPORT_LEN + 1);
+                }
+                self.inner.get_feature_report(buf)
+            }
+            fn read_delay(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        let dev = Device::open(
+            Box::new(SlowNameCommit {
+                inner: Sim::naga(),
+                pending: Mutex::new(std::collections::VecDeque::new()),
+                fail_next_slot2_read: std::sync::atomic::AtomicBool::new(false),
+                stale_once: std::sync::atomic::AtomicBool::new(true),
+            }),
+            NAGA_PID,
+            0,
+            CString::new("sim:slow-name").unwrap(),
+            &TXID_CANDIDATES,
+            Sim::spec_for(NAGA_PID),
+        )
+        .unwrap();
+
+        dev.create_onboard_slot(2, Some("secbird test")).unwrap();
+        let slots = dev.onboard_slots().unwrap();
+        assert_eq!(slots.len(), 2);
+        assert_eq!(slots[1].id, 2);
+        assert_eq!(slots[1].name, "secbird test");
+    }
+
+    #[test]
+    fn onboard_slot_list_uses_firmware_capacity_byte() {
+        let mut spec = Sim::spec_for(NAGA_PID).unwrap();
+        spec.onboard_profiles = 4; // lower than the 05 byte the firmware reports in 05:81
+        let dev = Sim::naga().open(NAGA_PID, Some(spec)).unwrap();
+        let (cap, ids) = dev.onboard_slot_list().unwrap();
+        assert_eq!(cap, 5);
+        assert_eq!(ids, vec![1]);
+        // Creating slot 5 succeeds because 05:81 reported capacity 5.
+        dev.create_onboard_slot(5, None).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 5]);
     }
 }

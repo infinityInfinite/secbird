@@ -8,6 +8,11 @@
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
   on-board keymap commands on keyboards and keypads, learned from the Tartarus V2 Pro (#76, thanks
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
+- Multiple hardware on-board profile slots (1–5) on opted-in mice (`onboard_profiles` in
+  `devices.json`, hardware-verified on Naga V3 Pro `00E8`) without Razer Synapse: list,
+  create, switch, and delete slots (`05:80`, `05:81`, `05:02`, `05:03`, `05:04`/`05:84`,
+  `05:08`/`05:88`) from `secbird slot` / `secbird button save-to-mouse --slot N` and from
+  "Saved on the mouse" in the editor, with independent per-slot backups.
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
