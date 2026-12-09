@@ -35,7 +35,7 @@ const WIRELESS_MOUSE_SPEC: &str = r#"{"pid":"FFF2","name":"Simulated Wireless Mo
 
 const NAGA_SPEC: &str = r#"{"pid":"FFF5","name":"Simulated Naga","kind":"mouse",
   "interface":0,"dpi":{"min":100,"max":30000,"step":50},"polling":"standard",
-  "leds":[{"name":"logo","id":4}],"wireless":true,"source":"simulator"}"#;
+  "leds":[{"name":"logo","id":4}],"wireless":true,"onboard_profiles":5,"source":"simulator"}"#;
 
 const OLD_KEYBOARD_SPEC: &str = r#"{"pid":"FFF4","name":"Simulated Keyboard (older)","kind":"keyboard",
   "interface":0,"polling":"standard","lighting":"standard",
@@ -2996,19 +2996,53 @@ mod tests {
     #[test]
     fn save_buttons_to_multiple_slots_independently() {
         use crate::buttons::{Action, Layer};
-        let dev = Sim::naga().open(NAGA_PID, Sim::spec_for(NAGA_PID)).unwrap();
+        let sim = Sim::naga();
+        // Seed slot 1 with a Synapse-style header (non-zero GUID, owner, and hash) so we
+        // can verify that saving buttons to slot 1 leaves its header untouched.
+        {
+            let mut st = sim.state();
+            let mut h = vec![0u8; cmd::PROFILE_HEADER_LEN];
+            h[..16].copy_from_slice(&[0xAB; 16]);
+            h[16..23].copy_from_slice(b"Synapse");
+            h[116..122].copy_from_slice(b"owner!");
+            h[244..250].copy_from_slice(&[1, 2, 3, 4, 5, 6]);
+            st.onboard_slots.as_mut().unwrap().insert(1, h);
+        }
+        let dev = sim.open(NAGA_PID, Sim::spec_for(NAGA_PID)).unwrap();
+        assert!(dev.supports_onboard_slots());
+        assert!(!Sim::mouse().open(MOUSE_PID, Sim::spec_for(MOUSE_PID)).unwrap().supports_onboard_slots());
+
         let path = std::env::temp_dir().join(format!("secbird-multislot-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&path);
         let mut store = crate::Store::load(&path).unwrap();
 
         let key_u = Action::Key { modifiers: 0, usage: 0x18 };
         let key_p = Action::Key { modifiers: 0, usage: 0x13 };
 
-        // Save Default (grid-1 -> u) to slot 1.
+        // Save Default (grid-1 -> u) to slot 1: must NOT touch slot 1's header or create slots.
         crate::actions::set_button(&dev, &mut store, "grid-1", Layer::Normal, Some(key_u)).unwrap();
         assert_eq!(crate::actions::save_buttons_to_slot(&dev, &mut store, 1).unwrap(), 1);
         assert_eq!(dev.slot_button(1, 0x40, Layer::Normal).unwrap(), key_u);
+        {
+            let st = sim.state();
+            let h = &st.onboard_slots.as_ref().unwrap()[&1];
+            assert_eq!(&h[..16], &[0xAB; 16], "GUID preserved on save");
+            assert_eq!(&h[116..122], b"owner!", "owner preserved on save");
+            assert_eq!(&h[244..250], &[1, 2, 3, 4, 5, 6], "hash preserved on save");
+        }
+        // Renaming slot 1 explicitly also preserves GUID, owner and hash.
+        dev.set_onboard_slot_name(1, "Renamed").unwrap();
+        {
+            let st = sim.state();
+            let h = &st.onboard_slots.as_ref().unwrap()[&1];
+            assert_eq!(&h[..16], &[0xAB; 16], "GUID preserved on rename");
+            assert_eq!(&h[116..122], b"owner!", "owner preserved on rename");
+            assert_eq!(&h[244..250], &[1, 2, 3, 4, 5, 6], "hash preserved on rename");
+        }
+        assert_eq!(dev.onboard_slot_name(1).unwrap(), "Renamed");
 
-        // Create a second software profile "Raid" (grid-1 -> p) and save to slot 2 (auto-creates slot 2).
+        // Explicitly create slot 2, then save a second software profile "Raid" (grid-1 -> p) to it.
+        dev.create_onboard_slot(2, Some("Raid")).unwrap();
         store.for_device(&dev).create("Raid").unwrap();
         store.for_device(&dev).switch("Raid").unwrap();
         crate::actions::set_button(&dev, &mut store, "grid-1", Layer::Normal, Some(key_p)).unwrap();
@@ -3020,10 +3054,17 @@ mod tests {
         assert_eq!(dev.slot_button(1, 0x40, Layer::Normal).unwrap(), key_u);
         assert_eq!(dev.slot_button(2, 0x40, Layer::Normal).unwrap(), key_p);
 
-        // Putting back slot 2 leaves slot 1 intact.
+        // Deleting a slot with an active save is refused until Put back is run.
+        let err = crate::actions::delete_onboard_slot(&dev, &mut store, 2).unwrap_err();
+        assert!(err.to_string().contains("put it back first"), "{err}");
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 2]);
+
+        // Putting back slot 2 leaves slot 1 intact, and then slot 2 can be deleted cleanly.
         assert_eq!(crate::actions::put_back_slot(&dev, &mut store, 2).unwrap(), 1);
         assert_eq!(dev.slot_button(1, 0x40, Layer::Normal).unwrap(), key_u);
         assert_ne!(dev.slot_button(2, 0x40, Layer::Normal).unwrap(), key_p);
+        crate::actions::delete_onboard_slot(&dev, &mut store, 2).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1]);
 
         let _ = std::fs::remove_file(&path);
     }

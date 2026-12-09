@@ -3148,8 +3148,7 @@ function onboardEditor(box) {
   const n = Object.keys(dev.profile.buttons || {}).length;
   const keep = sel, target = dev, id = dev.id;
   const done = (r, msg) => {
-    btnData[id] = r.buttons; onboardData[id] = r.onboard;
-    onboardSlotsData[id] = r.onboard_slots || null; maxSlotsData[id] = r.max_slots || 5;
+    applyButtonsReply(id, r);
     if (dev && dev.id === id) { sel = keep; renderWork(); }
     toast(msg);
   };
@@ -3187,7 +3186,7 @@ function onboardEditor(box) {
         } }));
       }
       if (slots.length > 1) {
-        btns.push(el('button', { className: 'ghost', textContent: uiText('Delete'), onclick: async e => {
+        btns.push(el('button', { className: 'ghost', disabled: Boolean(s.saved), title: s.saved ? uiText('Put back first before deleting') : '', textContent: uiText('Delete'), onclick: async e => {
           if (!confirm(uiText`Delete on-board slot ${s.id} from the mouse?`)) return;
           e.target.disabled = true;
           try { done(await api('/api/onboard-slot', { action: 'delete', slot: s.id }), uiText`Deleted slot ${s.id}`); }
@@ -3439,13 +3438,24 @@ function actionLabel(a) {
   return a.replace(/[-:]/g, ' ').replace(/^./, c => c.toUpperCase());
 }
 
+function applyButtonsReply(id, r) {
+  btnData[id] = r.buttons;
+  onboardData[id] = r.onboard;
+  maxSlotsData[id] = r.max_slots || 5;
+  if (r.onboard_slots !== undefined) {
+    onboardSlotsData[id] = r.onboard_slots || null;
+  } else if (onboardSlotsData[id] && r.onboard_saves) {
+    onboardSlotsData[id] = onboardSlotsData[id].map(s => ({ ...s, saved: r.onboard_saves[String(s.id)] || null }));
+  }
+}
+
 async function loadButtons(d, force) {
   if ((d.kind !== 'mouse' && !BOARDS.includes(d.kind)) || (!force && btnData[d.id] !== undefined)) return;
   btnData[d.id] = null; // loading
   if (dev && dev.id === d.id && !showAll) renderSheet();
   try {
     const r = await api('/api/buttons', { id: d.id });
-    btnData[d.id] = r.buttons; onboardData[d.id] = r.onboard; onboardSlotsData[d.id] = r.onboard_slots || null; maxSlotsData[d.id] = r.max_slots || 5; delete btnFailed[d.id];
+    applyButtonsReply(d.id, r); delete btnFailed[d.id];
   } catch { btnData[d.id] = []; delete onboardData[d.id]; delete onboardSlotsData[d.id]; btnFailed[d.id] = true; }
   if (dev && dev.id === d.id && !showAll) {
     if (sel === 'onboard' || sel === 'profile-onboard') renderWork(); else renderSheet();
@@ -3619,7 +3629,7 @@ async function macroCall(body, done) {
 async function restoreAllButtons() {
   try {
     const r = await api('/api/buttons-restore', {});
-    btnData[dev.id] = r.buttons; onboardData[dev.id] = r.onboard; onboardSlotsData[dev.id] = r.onboard_slots || null; maxSlotsData[dev.id] = r.max_slots || 5; dev.profile.buttons = {};
+    applyButtonsReply(dev.id, r); dev.profile.buttons = {};
     sel = null; renderWork();
     toast(uiText`Every ${isBoard() ? uiText('key') : uiText('button')} is back to what the ${holder()} stores`);
   } catch (err) { toast(err.message, true); }
@@ -3630,7 +3640,7 @@ async function assign(button, action, isUndo) {
   const prev = before && { action: before[layer], remapped: before.remapped[layer] };
   try {
     const r = await api('/api/button', { button, layer: btnLayer, assign: action });
-    btnData[dev.id] = r.buttons; onboardData[dev.id] = r.onboard; onboardSlotsData[dev.id] = r.onboard_slots || null; maxSlotsData[dev.id] = r.max_slots || 5;
+    applyButtonsReply(dev.id, r);
     refreshCell('onboard'); refreshCell('profile-onboard');
     const skey = btnLayer === 'normal' ? button : button + '/hypershift';
     dev.profile.buttons = dev.profile.buttons || {};

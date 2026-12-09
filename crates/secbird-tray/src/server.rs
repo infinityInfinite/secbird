@@ -346,8 +346,9 @@ struct Body {
 }
 
 /// Every button of a mouse with what it does on each layer, and which ones the active
-/// profile remaps.
-fn buttons_json(dev: &Device, store: &mut Store) -> Value {
+/// profile remaps. When `include_slots` is true (initial section load and after slot
+/// actions), also reads the hardware slot list on models opted in via `onboard_profiles`.
+fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
     use secbird_core::buttons::{setting_key, Input, Layer};
     // Keyboards, keypads and laptops list their keys; everything else its mouse buttons.
     let keyboard = dev.spec.as_ref().is_some_and(|s| matches!(s.kind, Kind::Keyboard | Kind::Keypad | Kind::Laptop));
@@ -385,35 +386,49 @@ fn buttons_json(dev: &Device, store: &mut Store) -> Value {
         })
         .collect();
     // What "Save to mouse" put in the mouse's slot(s), and whether that profile changed since.
-    let active_slot = dev.active_onboard_slot().unwrap_or(1);
     let save_json = |o: &secbird_core::profile::OnboardSave| {
         let changed = profiles.profiles.get(&o.profile).map(|p| &p.buttons) != Some(&o.buttons);
         json!({ "slot": o.slot, "profile": o.profile, "count": o.buttons.len(), "changed": changed })
     };
-    let onboard = profiles
-        .onboard_save(active_slot)
+    let onboard_saves: serde_json::Map<String, Value> = profiles
+        .all_onboard_saves()
+        .into_iter()
+        .map(|o| (o.slot.to_string(), save_json(&o)))
+        .collect();
+    let hw_slots = if include_slots && dev.supports_onboard_slots() {
+        dev.onboard_slots().ok()
+    } else {
+        None
+    };
+    let active_slot = hw_slots.as_ref().and_then(|slots| slots.iter().find(|s| s.active).map(|s| s.id));
+    let onboard = active_slot
+        .and_then(|s| profiles.onboard_save(s))
         .or(profiles.onboard.as_ref())
         .map(save_json);
-    let onboard_slots: Option<Vec<Value>> = dev.onboard_slots().ok().map(|slots| {
-        slots
-            .into_iter()
-            .map(|s| {
-                json!({
-                    "id": s.id,
-                    "name": s.name,
-                    "active": s.active,
-                    "color": s.color,
-                    "saved": profiles.onboard_save(s.id).map(save_json),
-                })
-            })
-            .collect()
-    });
-    json!({
+    let mut out = json!({
         "buttons": list,
         "onboard": onboard,
-        "onboard_slots": onboard_slots,
+        "onboard_saves": onboard_saves,
         "max_slots": dev.max_onboard_slots(),
-    })
+    });
+    if include_slots {
+        let slots_val: Option<Vec<Value>> = hw_slots.map(|slots| {
+            slots
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "name": s.name,
+                        "active": s.active,
+                        "color": s.color,
+                        "saved": profiles.onboard_save(s.id).map(save_json),
+                    })
+                })
+                .collect()
+        });
+        out["onboard_slots"] = json!(slots_val);
+    }
+    out
 }
 
 fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
@@ -573,10 +588,10 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                     }
                 }
             },
-            "/api/buttons" => Ok(buttons_json(dev, &mut store)),
+            "/api/buttons" => Ok(buttons_json(dev, &mut store, true)),
             "/api/buttons-restore" => {
                 actions::restore_all_buttons(dev, &mut store)?;
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/save-to-mouse" => {
                 if b.slot > 0 {
@@ -584,7 +599,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 } else {
                     actions::save_buttons_to_mouse(dev, &mut store)?;
                 }
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/put-back" => {
                 if b.slot > 0 {
@@ -592,7 +607,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 } else {
                     actions::put_back_onboard(dev, &mut store)?;
                 }
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/onboard-slot" => {
                 match b.action.as_str() {
@@ -602,13 +617,11 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                     }
                     "use" => dev.set_active_onboard_slot(b.slot)?,
                     "delete" => {
-                        dev.delete_onboard_slot(b.slot)?;
-                        store.for_device(dev).remove_onboard_save(b.slot);
-                        store.save()?;
+                        actions::delete_onboard_slot(dev, &mut store, b.slot)?;
                     }
                     other => return Err(Error::InvalidArg(format!("unknown slot action '{other}'"))),
                 }
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, true))
             }
             "/api/macros" => macros_json(dev),
             "/api/firmware" => {
@@ -660,7 +673,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                     text => Some(text.parse()?),
                 };
                 actions::set_button(dev, &mut store, &b.button, layer, action)?;
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/profile" => {
                 let profiles = store.for_device(dev);

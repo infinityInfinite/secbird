@@ -34,16 +34,23 @@ fn check_slot(dev: &Device, slot: u8) -> Result<()> {
     Ok(())
 }
 
+/// Write the 100-byte UTF-8 name slice (`16..116`) inside a 250-byte profile header,
+/// leaving GUID (`0..16`), owner (`116..244`), and hash (`244..250`) untouched.
+fn write_name(header: &mut [u8], name: &str) {
+    header[16..116].fill(0);
+    let mut end = name.len().min(99);
+    while !name.is_char_boundary(end) {
+        end -= 1;
+    }
+    header[16..16 + end].copy_from_slice(&name.as_bytes()[..end]);
+}
+
 /// 250-byte profile header: 16-byte GUID, 100-byte UTF-8 name, 128-byte owner, 6-byte hash
 /// (matching Synapse 4's `obmEngine.setProfileNameStructure`).
 fn encode_header(name: &str) -> Vec<u8> {
     let mut h = vec![0u8; cmd::PROFILE_HEADER_LEN];
     h[..16].copy_from_slice(&guid());
-    let mut end = name.len().min(99);
-    while !name.is_char_boundary(end) {
-        end -= 1;
-    }
-    h[16..16 + end].copy_from_slice(&name.as_bytes()[..end]);
+    write_name(&mut h, name);
     h
 }
 
@@ -73,6 +80,12 @@ fn guid() -> [u8; 16] {
 }
 
 impl Device {
+    /// Whether this model is opted in to multi-slot on-board profile management (`05:*`)
+    /// via `onboard_profiles` in `devices.json`.
+    pub fn supports_onboard_slots(&self) -> bool {
+        self.spec.as_ref().is_some_and(|s| s.onboard_profiles > 0)
+    }
+
     /// Maximum number of on-board profile slots this device supports (default 5).
     pub fn max_onboard_slots(&self) -> u8 {
         match self.spec.as_ref().map(|s| s.onboard_profiles).unwrap_or(0) {
@@ -119,23 +132,35 @@ impl Device {
         Ok(ids)
     }
 
-    /// Read the 250-byte profile header for `slot` (`05:88`) and return its UTF-8 name.
-    pub fn onboard_slot_name(&self, slot: u8) -> Result<String> {
+    /// Read the raw 250-byte profile header for `slot` (`05:88`) using standard GET retries.
+    fn read_profile_header(&self, slot: u8) -> Result<Vec<u8>> {
         check_slot(self, slot)?;
         let mut out = Vec::with_capacity(cmd::PROFILE_HEADER_LEN);
         while out.len() < cmd::PROFILE_HEADER_LEN {
             let n = (cmd::PROFILE_HEADER_LEN - out.len()).min(cmd::PROFILE_NAME_CHUNK);
             let [oh, ol] = (out.len() as u16).to_be_bytes();
-            let r = self.transact_slow(cmd::PROFILE_NAME.get(), (n + 5) as u8, &[slot, oh, ol, 0, 0])?;
+            let r = self.get(cmd::PROFILE_NAME, (n + 5) as u8, &[slot, oh, ol, 0, 0])?;
             out.extend_from_slice(&r.args()[5..5 + n]);
         }
-        Ok(decode_name(&out))
+        Ok(out)
+    }
+
+    /// Read the 250-byte profile header for `slot` (`05:88`) and return its UTF-8 name.
+    pub fn onboard_slot_name(&self, slot: u8) -> Result<String> {
+        Ok(decode_name(&self.read_profile_header(slot)?))
     }
 
     /// Write the 250-byte profile header for `slot` (`05:08`) with the given UTF-8 name.
+    /// When the slot already has a readable header, preserves its GUID, owner and hash.
     pub fn set_onboard_slot_name(&self, slot: u8, name: &str) -> Result<()> {
         check_slot(self, slot)?;
-        let head = encode_header(name.trim());
+        let head = match self.read_profile_header(slot) {
+            Ok(mut existing) if existing.len() == cmd::PROFILE_HEADER_LEN => {
+                write_name(&mut existing, name.trim());
+                existing
+            }
+            _ => encode_header(name.trim()),
+        };
         let [th, tl] = (cmd::PROFILE_HEADER_LEN as u16).to_be_bytes();
         for (i, chunk) in head.chunks(cmd::PROFILE_NAME_CHUNK).enumerate() {
             let [oh, ol] = ((i * cmd::PROFILE_NAME_CHUNK) as u16).to_be_bytes();
@@ -183,7 +208,7 @@ impl Device {
         self.transact_slow(cmd::PROFILE_CREATE, cmd::PROFILE_SLOT_SIZE, &[slot])?;
         if let Some(name) = name.map(str::trim).filter(|n| !n.is_empty()) {
             // Some firmware builds don't store profile names; keep the created slot anyway.
-            if let Err(Error::Device { .. }) = self.set_onboard_slot_name(slot, name) {}
+            let _ = self.set_onboard_slot_name(slot, name);
         }
         Ok(())
     }
