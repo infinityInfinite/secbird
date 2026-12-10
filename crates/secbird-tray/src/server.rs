@@ -203,7 +203,8 @@ impl Server {
                 let settings = crate::settings::TraySettings::load();
                 let page = PAGE.replace("{{LOGO}}", &logo)
                     .replace("{{I18N}}", I18N)
-                    .replace("{{EDITOR_LANGUAGE}}", settings.editor_language());
+                    .replace("{{EDITOR_LANGUAGE}}", settings.editor_language())
+                    .replace("{{KEYBOARD_LAYOUT}}", settings.keyboard_layout());
                 Response { status: "200 OK", content_type: "text/html; charset=utf-8", body: page.into_bytes() }
             } else {
                 Response::text("403 Forbidden", "Open the editor from the Secretarybird tray menu.")
@@ -695,6 +696,7 @@ fn settings_json(engine: &Engine) -> Value {
         "auto_switch": !s.auto_switch_off,
         "away_lights": s.away_lights.as_deref().unwrap_or(""),
         "editor_language": s.editor_language(),
+        "keyboard_layout": s.keyboard_layout(),
         "synapse": engine.synapse(),
     })
 }
@@ -729,6 +731,13 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
                         return Some(Err(Error::InvalidArg(format!("unknown editor language '{want}'"))));
                     }
                     s.editor_language = (want != "auto").then(|| want.to_string());
+                }
+                "keyboard_layout" => {
+                    let want = b.data.as_str().unwrap_or_default();
+                    if !crate::settings::KEYBOARD_LAYOUTS.contains(&want) {
+                        return Some(Err(Error::InvalidArg(format!("unknown keyboard layout '{want}'"))));
+                    }
+                    s.keyboard_layout = (want != "ansi").then(|| want.to_string());
                 }
                 // `data`: "dim", "off", or "" to leave the lights as they are.
                 "away_lights" => {

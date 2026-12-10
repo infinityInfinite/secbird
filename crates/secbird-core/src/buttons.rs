@@ -507,6 +507,7 @@ const KEY_NAMES: &[(u8, &str)] = &[
     (0x2F, "lbracket"),
     (0x30, "rbracket"),
     (0x31, "backslash"),
+    (0x32, "iso-hash"),
     (0x33, "semicolon"),
     (0x34, "quote"),
     (0x35, "grave"),
@@ -544,7 +545,13 @@ const KEY_NAMES: &[(u8, &str)] = &[
     (0x61, "num9"),
     (0x62, "num0"),
     (0x63, "num-period"),
+    (0x64, "iso-backslash"),
     (0x65, "menu"),
+    (0x87, "ro"),
+    (0x88, "kana"),
+    (0x89, "yen"),
+    (0x8A, "henkan"),
+    (0x8B, "muhenkan"),
 ];
 
 pub(crate) fn key_name(usage: u8) -> String {
@@ -917,6 +924,8 @@ mod tests {
             "key:num1",
             "key:ctrl+num-plus",
             "key:menu",
+            "key:iso-hash",
+            "key:iso-backslash",
             "turbo:left@15",
             "turbo:key:e@10",
             "dpi-up",
@@ -951,6 +960,11 @@ mod tests {
         assert_eq!("forward".parse::<Action>().unwrap().encode(), (1, 1, [5, 0, 0, 0, 0]));
         // Synapse stores a lone Alt as the key E2, not as a modifier bit (#16).
         assert_eq!(Action::decode(2, [0, 0xE2, 0, 0, 0]).to_string(), "key:alt");
+        // ISO 102nd key (< / \ on AZERTY / ISO) and ISO hash (* / # left of Enter).
+        assert_eq!(Action::decode(2, [0, 0x64, 0, 0, 0]).to_string(), "key:iso-backslash");
+        assert_eq!(Action::decode(2, [0, 0x32, 0, 0, 0]).to_string(), "key:iso-hash");
+        assert_eq!("key:0x64".parse::<Action>().unwrap().to_string(), "key:iso-backslash");
+        assert_eq!("key:iso-backslash".parse::<Action>().unwrap().encode(), (2, 2, [0, 0x64, 0, 0, 0]));
         assert_eq!(button_label(128), "Extra side button");
         assert_eq!(button_id("top-extra"), Some(128));
     }

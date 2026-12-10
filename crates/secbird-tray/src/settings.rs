@@ -59,9 +59,14 @@ pub struct TraySettings {
     /// Kept here because the local editor uses a different origin after each restart.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub editor_language: Option<String>,
+    /// Keyboard layout: "ansi" (default QWERTY), "iso", "de", or "fr" (AZERTY).
+    /// Kept here because the local editor uses a different origin after each restart.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keyboard_layout: Option<String>,
 }
 
 pub const EDITOR_LANGUAGES: [&str; 3] = ["auto", "en", "zh-CN"];
+pub const KEYBOARD_LAYOUTS: [&str; 4] = ["ansi", "iso", "de", "fr"];
 
 /// Choices for [`TraySettings::away_lights`], with the percent of the saved brightness.
 pub const AWAY_LIGHTS: [(&str, u8); 2] = [("dim", 25), ("off", 0)];
@@ -74,6 +79,11 @@ impl TraySettings {
     /// Validate hand-edited settings before embedding the value in the editor page.
     pub fn editor_language(&self) -> &str {
         self.editor_language.as_deref().filter(|value| EDITOR_LANGUAGES.contains(value)).unwrap_or("auto")
+    }
+
+    /// Validate hand-edited keyboard layout before embedding the value in the editor page.
+    pub fn keyboard_layout(&self) -> &str {
+        self.keyboard_layout.as_deref().filter(|value| KEYBOARD_LAYOUTS.contains(value)).unwrap_or("ansi")
     }
 
     /// The low battery level, falling back to the default for a missing or hand-edited value.
@@ -180,5 +190,19 @@ mod tests {
         let settings: TraySettings = serde_json::from_str(r#"{"editor_language":"<script>","updates_off":true}"#).unwrap();
         assert_eq!(settings.editor_language(), "auto");
         assert!(settings.updates_off);
+    }
+
+    #[test]
+    fn keyboard_layout_survives_serialization_and_rejects_unknown_values() {
+        let old: TraySettings = serde_json::from_str(r#"{"updates_off":true}"#).unwrap();
+        assert_eq!(old.keyboard_layout(), "ansi");
+        for layout in ["ansi", "iso", "de", "fr"] {
+            let settings = TraySettings { keyboard_layout: Some(layout.into()), ..Default::default() };
+            let saved = serde_json::to_string(&settings).unwrap();
+            let restored: TraySettings = serde_json::from_str(&saved).unwrap();
+            assert_eq!(restored.keyboard_layout(), layout);
+        }
+        let bad: TraySettings = serde_json::from_str(r#"{"keyboard_layout":"<script>"}"#).unwrap();
+        assert_eq!(bad.keyboard_layout(), "ansi");
     }
 }
