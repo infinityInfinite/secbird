@@ -3,6 +3,7 @@
 ## [Unreleased]
 
 ### Added
+- Opt-in French (AZERTY) keyboard layout option (alongside US ANSI default, UK ISO, and German QWERTZ), persisted in `tray.json` and selectable in Settings, Buttons, and Per-key colors for button keybindings and keyboard drawings.
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
@@ -12,6 +13,7 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- ISO 102nd (`0x64`, `iso-backslash`) and ISO hash (`0x32`, `iso-hash`) HID usages now decode to their key names instead of raw hex (`0x64`), and `IntlBackslash` / `IntlHash` (plus `²` / `<` fallbacks) are recognized in the editor's key-or-shortcut input and macro recorder.
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).

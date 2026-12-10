@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en" data-editor-language="{{EDITOR_LANGUAGE}}">
+<html lang="en" data-editor-language="{{EDITOR_LANGUAGE}}" data-keyboard-layout="{{KEYBOARD_LAYOUT}}">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -738,6 +738,8 @@ const languagePreference = document.documentElement.dataset.editorLanguage || 'a
 const uiI18n = SecretarybirdI18n.create({ preference: languagePreference, languages: navigator.languages || [navigator.language] });
 const uiText = uiI18n.text;
 uiI18n.applyStatic(document);
+const VALID_KB_LAYOUTS = ['ansi', 'iso', 'de', 'fr'];
+let kbLayoutPref = VALID_KB_LAYOUTS.includes(document.documentElement.dataset.keyboardLayout) ? document.documentElement.dataset.keyboardLayout : 'ansi';
 
 const T = new URLSearchParams(location.search).get('t');
 const $ = id => document.getElementById(id);
@@ -831,9 +833,25 @@ function nameKeys(keys) {
 }
 // The maps above are ANSI. ISO boards (#45) have a key left of Z (matrix column 2) and one left
 // of Enter (column 13), and a tall Enter where ANSI has its backslash.
-const KB_LAYOUTS = [['ansi', uiText('US (ANSI)')], ['iso', uiText('UK (ISO)')], ['de', uiText('German (QWERTZ)')]];
+const KB_LAYOUTS = [['ansi', uiText('US (ANSI)')], ['iso', uiText('UK (ISO)')], ['de', uiText('German (QWERTZ)')], ['fr', uiText('French (AZERTY)')]];
 const DE_LABELS = { '`': '^', '-': 'ß', '=': '´', Y: 'Z', Z: 'Y', '[': 'Ü', ']': '+', ';': 'Ö', "'": 'Ä', '/': '-' };
-function kbLayout() { return (dev && remembered('kblayout-' + dev.id)) || 'ansi'; }
+const FR_LABELS = { '`': '²', 1: '&', 2: 'é', 3: '"', 4: "'", 5: '(', 6: '-', 7: 'è', 8: '_', 9: 'ç', 0: 'à',
+  '-': ')', '=': '=', Q: 'A', W: 'Z', '[': '^', ']': '$', A: 'Q', ';': 'M', "'": 'ù', Z: 'W', M: ',',
+  ',': ';', '.': ':', '/': '!', '#': '*', '<': '<' };
+const ISO_LABELS = { de: DE_LABELS, fr: FR_LABELS };
+function kbLayout() { return (dev && remembered('kblayout-' + dev.id)) || kbLayoutPref || 'ansi'; }
+function layoutSelect(onChange) {
+  const pick = el('select', { ariaLabel: uiText('Keyboard layout'), onchange: async () => {
+    const v = pick.value;
+    kbLayoutPref = v;
+    if (dev) remember('kblayout-' + dev.id, '');
+    onChange(v);
+    try { appSettings = await api('/api/settings', { key: 'keyboard_layout', data: v }); }
+    catch (e) { toast(e.message, true); }
+  } });
+  KB_LAYOUTS.forEach(([v, txt]) => pick.append(new Option(txt, v, false, v === kbLayout())));
+  return pick;
+}
 function isoLayout(keys, labels) {
   const bs = keys.find(k => k.label === '\\'); if (!bs) return keys;
   const enter = keys.find(k => k.label === 'Enter' && k.row === bs.row + 1 && k.col === bs.col);
@@ -841,15 +859,14 @@ function isoLayout(keys, labels) {
   if (!enter || !shift) return keys;
   const out = keys.filter(k => k !== bs && k !== enter && k !== shift)
     .map(k => labels && k.label in labels && k.col < enter.col ? { ...k, label: labels[k.label] } : k); // not the numpad's / and -
-  out.push({ ...enter, label: '#', name: 'iso-hash', col: enter.col - 1, w: 1 },
+  out.push({ ...enter, label: (labels && labels['#']) || '#', name: 'iso-hash', col: enter.col - 1, w: 1 },
     { ...enter, x: enter.x + 1, y: bs.y, w: enter.w - 1, h: enter.y + enter.h - bs.y },
-    { ...shift, w: 1.25 }, { ...shift, label: labels ? '<' : '\\', name: 'iso-backslash', col: shift.col + 1, x: 1.25, w: 1 });
+    { ...shift, w: 1.25 }, { ...shift, label: labels ? (labels['<'] || '<') : '\\', name: 'iso-backslash', col: shift.col + 1, x: 1.25, w: 1 });
   return out;
 }
 function layout(m, kind) {
   let known = knownLayout(m, kind);
-  if (known && kbLayout() !== 'ansi') known = isoLayout(known, kbLayout() === 'de' ? DE_LABELS : null);
-  if (known) return known;
+  if (known) return isoKeys(known);
   const out = []; // unknown layout: one square per matrix cell
   for (let row = 0; row < m.rows; row++) for (let col = 0; col < m.cols; col++) out.push({ label: '', row, col, x: col, y: row, w: 1, h: 1 });
   return out;
@@ -1252,11 +1269,7 @@ function renderTiles(cur) {
   if (cur.tools === 'layer') {
     if (Object.keys(dev.profile.buttons || {}).length) tools.append(el('button', { className: 'ghost', textContent: uiText('Restore all'),
       title: uiText`Every changed ${isBoard() ? uiText('key') : uiText('button')} back to what the ${holder()} stores`, onclick: restoreAllButtons }));
-    if (isBoard() && remapLayout()) {
-      const pick = el('select', { ariaLabel: uiText('Keyboard layout'), onchange: () => { remember('kblayout-' + dev.id, pick.value); renderWork(true); } });
-      KB_LAYOUTS.forEach(([v, txt]) => pick.append(new Option(txt, v, false, v === kbLayout())));
-      tools.append(pick);
-    }
+    if (cur.id === 'buttons') tools.append(layoutSelect(() => renderWork()));
     const seg = el('span', { className: 'seg', role: 'group', ariaLabel: uiText('Button layer') });
     [['normal', uiText('Normal')], ['hypershift', 'HyperShift']].forEach(([v, txt]) => seg.append(el('button', {
       textContent: txt, ariaPressed: btnLayer === v, title: v === 'hypershift' ? uiText('What each button does while a button set to HyperShift is held') : uiText('What each button does'),
@@ -1348,7 +1361,7 @@ function compactBoard(fRow) {
     });
   })));
 }
-function isoKeys(keys) { return kbLayout() === 'ansi' ? keys : isoLayout(keys, kbLayout() === 'de' ? DE_LABELS : null); }
+function isoKeys(keys) { const l = kbLayout(); return l === 'ansi' ? keys : isoLayout(keys, ISO_LABELS[l] || null); }
 
 // Keys section: click a key on the drawing. Keys the drawing doesn't have (Japanese keys,
 // keypads) are tiles below it.
@@ -2756,11 +2769,8 @@ function keysEditor(box) {
       el('button', { className: 'ghost', textContent: uiText('Fill all keys'), onclick: () => setKeys(Array(keyCount()).fill(brush)) }),
       el('button', { className: 'ghost', textContent: uiText('Back to whole keyboard'), onclick: () => { const c = dev.leds[0] && (zoneOf(dev.profile, dev.leds[0].name).color || brush); if (c) setColor(c, dev.leds[0].name); } }),
       el('button', { className: 'ghost', textContent: uiText('Find which light is which key…'), onclick: () => { box.innerHTML = ''; findLights(box); } })),
-    knownLayout(dev.matrix, dev.kind) ? el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('Layout') }), (() => {
-      const pick = el('select', { ariaLabel: uiText('Keyboard layout'), onchange: () => { remember('kblayout-' + dev.id, pick.value); renderKb(svg); } });
-      KB_LAYOUTS.forEach(([v, t]) => pick.append(new Option(t, v, false, v === kbLayout())));
-      return pick;
-    })()) : null,
+    knownLayout(dev.matrix, dev.kind) ? el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('Layout') }),
+      layoutSelect(() => renderKb(svg))) : null,
     el('p', { className: 'note', textContent: knownLayout(dev.matrix, dev.kind)
       ? uiText('Pick a brush color, then click or drag across keys to paint them.')
       : uiText('This keyboard’s key layout isn’t known yet, so each square is one of its lights, in rows from the top left. Paint one to see which key lights up.') }),
@@ -3321,8 +3331,9 @@ const BTN_CHOICES = [
 ];
 const CHOICE_LABEL = Object.fromEntries(BTN_CHOICES.flatMap(g => g[1]));
 const KEY_CODES = { Enter: 'enter', Escape: 'esc', Backspace: 'backspace', Tab: 'tab', Space: 'space', Minus: 'minus',
-  Equal: 'equal', BracketLeft: 'lbracket', BracketRight: 'rbracket', Backslash: 'backslash', Semicolon: 'semicolon',
-  Quote: 'quote', Backquote: 'grave', Comma: 'comma', Period: 'period', Slash: 'slash', CapsLock: 'capslock',
+  Equal: 'equal', BracketLeft: 'lbracket', BracketRight: 'rbracket', Backslash: 'backslash', IntlHash: 'iso-hash',
+  IntlBackslash: 'iso-backslash', Semicolon: 'semicolon', Quote: 'quote', Backquote: 'grave', Comma: 'comma',
+  Period: 'period', Slash: 'slash', CapsLock: 'capslock',
   PrintScreen: 'printscreen', ScrollLock: 'scrolllock', Pause: 'pause', Insert: 'insert', Home: 'home', PageUp: 'pageup',
   Delete: 'delete', End: 'end', PageDown: 'pagedown', ArrowRight: 'right', ArrowLeft: 'left', ArrowDown: 'down', ArrowUp: 'up',
   NumLock: 'numlock', NumpadDivide: 'num-slash', NumpadMultiply: 'num-star', NumpadSubtract: 'num-minus', NumpadAdd: 'num-plus',
@@ -3331,12 +3342,31 @@ const MOD_CODES = { ControlLeft: 'ctrl', ShiftLeft: 'shift', AltLeft: 'alt', Met
   ControlRight: 'rctrl', ShiftRight: 'rshift', AltRight: 'ralt', MetaRight: 'rwin' };
 const keyName = code => KEY_CODES[code] || (/^Key[A-Z]$/.test(code) && code.slice(3).toLowerCase())
   || (/^Digit\d$/.test(code) && code.slice(5)) || (/^Numpad\d$/.test(code) && 'num' + code.slice(6)) || (/^F\d{1,2}$/.test(code) && code.toLowerCase()) || null;
+const KEY_FALLBACK = { '²': 'grave', '<': 'iso-backslash', '>': 'iso-backslash' };
+const eventKeyName = e => keyName(e.code) || KEY_FALLBACK[e.key] || null;
 const NUM_SIGNS = { slash: '/', star: '*', minus: '-', plus: '+', enter: 'Enter', period: '.' };
-const keyLabel = k => k.length === 1 ? k.toUpperCase()
-  : /^num(\d)$/.test(k) ? uiText('Num ') + k.slice(3)
-  : /^num-/.test(k) ? uiText('Num ') + NUM_SIGNS[k.slice(4)]
-  : k.charAt(0).toUpperCase() + k.slice(1);
-const combo = c => c.split('+').map(keyLabel).join('+');
+const KEY_ALIASES = { '0x64': 'iso-backslash', '0x32': 'iso-hash' };
+const LAYOUT_KEY_LABELS = {
+  ansi: { grave: '`', minus: '-', equal: '=', lbracket: '[', rbracket: ']', backslash: '\\', 'iso-hash': '#',
+    semicolon: ';', quote: "'", 'iso-backslash': '\\', comma: ',', period: '.', slash: '/' },
+  iso: { grave: '`', minus: '-', equal: '=', lbracket: '[', rbracket: ']', backslash: '#', 'iso-hash': '#',
+    semicolon: ';', quote: "'", 'iso-backslash': '\\', comma: ',', period: '.', slash: '/' },
+  de: { grave: '^', minus: 'ß', equal: '´', y: 'Z', z: 'Y', lbracket: 'Ü', rbracket: '+', backslash: '#', 'iso-hash': '#',
+    semicolon: 'Ö', quote: 'Ä', 'iso-backslash': '<', comma: ',', period: '.', slash: '-' },
+  fr: { grave: '²', 1: '&', 2: 'é', 3: '"', 4: "'", 5: '(', 6: '-', 7: 'è', 8: '_', 9: 'ç', 0: 'à',
+    minus: ')', equal: '=', q: 'A', w: 'Z', lbracket: '^', rbracket: '$', backslash: '*', 'iso-hash': '*',
+    a: 'Q', semicolon: 'M', quote: 'ù', 'iso-backslash': '<', z: 'W', m: ',', comma: ';', period: ':', slash: '!' },
+};
+const keyLabel = (k, layoutId = kbLayout()) => {
+  const canon = KEY_ALIASES[k] || k;
+  const mapped = (LAYOUT_KEY_LABELS[layoutId] || LAYOUT_KEY_LABELS.ansi)[canon];
+  if (mapped) return mapped;
+  return canon.length === 1 ? canon.toUpperCase()
+    : /^num(\d)$/.test(canon) ? uiText('Num ') + canon.slice(3)
+    : /^num-/.test(canon) ? uiText('Num ') + NUM_SIGNS[canon.slice(4)]
+    : canon.charAt(0).toUpperCase() + canon.slice(1);
+};
+const combo = (c, layoutId = kbLayout()) => c.split('+').map(k => keyLabel(k, layoutId)).join('+');
 const MODIFIER_ORDER = ['ctrl', 'shift', 'alt', 'win', 'rctrl', 'rshift', 'ralt', 'rwin'];
 
 // Action text -> [choice, combo, number] for the controls, and back.
@@ -3452,7 +3482,7 @@ function buttonEditor(box, name) {
     if (e.key === 'Tab') return;
     e.preventDefault();
     if (MOD_CODES[e.code]) { lone = MOD_CODES[e.code]; return; }
-    const k = keyName(e.code); if (!k) return;
+    const k = eventKeyName(e); if (!k) return;
     lone = null;
     const mods = [e.ctrlKey && 'ctrl', e.shiftKey && 'shift', e.altKey && 'alt', e.metaKey && 'win'].filter(Boolean);
     setKeys([...mods, k].join('+')); send();
@@ -3523,7 +3553,7 @@ function macrosEditor(box) {
   const onKey = e => {
     if (!recording) return;
     e.preventDefault();
-    const k = MOD_CODES[e.code] || keyName(e.code); if (!k || (e.type === 'keydown' && e.repeat)) return;
+    const k = MOD_CODES[e.code] || eventKeyName(e); if (!k || (e.type === 'keydown' && e.repeat)) return;
     gap(); out.push((e.type === 'keydown' ? 'down:' : 'up:') + k); steps.value = out.join(' ');
   };
   const onMouse = e => {
@@ -3766,6 +3796,7 @@ function renderSettings() {
     languageSelect.append(el('option', { value, textContent: text, selected: value === languagePreference })));
   const editor = group(uiText('Editor'),
     row(uiText('Language'), uiText('Choose the editor language. Changing it reloads this page.'), languageSelect),
+    row(uiText('Keyboard layout'), uiText('Used for key names in button shortcuts and keyboard drawings. Default is US (ANSI).'), layoutSelect(() => renderSettings())),
     row(uiText('Theme'), uiText('Auto follows Windows: Bridge when dark, Light when light.'), themeSel),
     row(uiText('Motion'), uiText('Less motion stops slides and fades in the editor, whatever Windows is set to.'),
       seg(uiText('Motion'), [['', uiText('Like Windows')], ['reduce', uiText('Less motion')]], remembered('motion') === 'reduce' ? 'reduce' : '', v => {

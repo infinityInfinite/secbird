@@ -72,3 +72,45 @@ test('localization does not change CSS class tokens or keyboard event identifier
   assert.match(html, /className: 'tile' \+ \(changed \? ' changed' : ''\)/);
   assert.match(html, /className: 'cell' \+ \(changed \? ' changed' : ''\)/);
 });
+
+test('AZERTY key detection, fallback aliases, and layout labels work end to end', () => {
+  const html = fs.readFileSync(path.join(__dirname, '../src/editor.html'), 'utf8');
+  const start = html.indexOf('const KEY_CODES = {');
+  const end = html.indexOf('const MODIFIER_ORDER =');
+  const snippet = html.slice(start, end);
+  const { eventKeyName, keyLabel, combo } = vm.runInNewContext(
+    `const uiText = s => s; let kbLayout = () => 'ansi';\n${snippet}\n({ eventKeyName, keyLabel, combo })`
+  );
+
+  // Physical key detection on ISO / AZERTY (including < and ²).
+  assert.equal(eventKeyName({ code: 'IntlBackslash', key: '<' }), 'iso-backslash');
+  assert.equal(eventKeyName({ code: 'Backquote', key: '²' }), 'grave');
+  assert.equal(eventKeyName({ code: '', key: '²' }), 'grave');
+  assert.equal(eventKeyName({ code: '', key: '<' }), 'iso-backslash');
+  assert.equal(eventKeyName({ code: 'KeyQ', key: 'a' }), 'q');
+  assert.equal(eventKeyName({ code: 'Backslash', key: '*' }), 'backslash');
+
+  // Opt-in French AZERTY display labels (including imported 0x64 -> <).
+  assert.equal(keyLabel('iso-backslash', 'fr'), '<');
+  assert.equal(keyLabel('0x64', 'fr'), '<');
+  assert.equal(keyLabel('0x32', 'fr'), '*');
+  assert.equal(keyLabel('grave', 'fr'), '²');
+  assert.equal(keyLabel('q', 'fr'), 'A');
+  assert.equal(keyLabel('w', 'fr'), 'Z');
+  assert.equal(keyLabel('a', 'fr'), 'Q');
+  assert.equal(keyLabel('z', 'fr'), 'W');
+  assert.equal(keyLabel('semicolon', 'fr'), 'M');
+  assert.equal(keyLabel('m', 'fr'), ',');
+  assert.equal(keyLabel('1', 'fr'), '&');
+  assert.equal(keyLabel('2', 'fr'), 'é');
+  assert.equal(combo('ctrl+q', 'fr'), 'Ctrl+A');
+  assert.equal(combo('shift+iso-backslash', 'fr'), 'Shift+<');
+  assert.equal(combo('ctrl+alt+0', 'fr'), 'Ctrl+Alt+à');
+
+  // Default ANSI (QWERTY), UK ISO, and German QWERTZ display labels.
+  assert.equal(keyLabel('q', 'ansi'), 'Q');
+  assert.equal(keyLabel('iso-backslash', 'ansi'), '\\');
+  assert.equal(keyLabel('0x64', 'ansi'), '\\');
+  assert.equal(keyLabel('iso-backslash', 'iso'), '\\');
+  assert.equal(keyLabel('iso-backslash', 'de'), '<');
+});
