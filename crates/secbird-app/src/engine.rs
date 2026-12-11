@@ -1,5 +1,7 @@
 //! Device and profile handling for the tray, kept free of Win32 code.
 
+use crate::platform::Platform;
+use std::sync::Arc;
 use secbird_core::{config_dir, discover, hidapi::HidApi, Db, Device, Dimming, Result, Store};
 use crate::studio::Studio;
 use std::cell::{RefCell, RefMut};
@@ -14,6 +16,8 @@ pub struct Engine {
     synapse: Vec<String>,
     /// The program in front, when some profile is tied to it.
     foreground: Option<String>,
+    /// What the platform provides: running apps, Synapse, autostart, updates.
+    platform: Arc<dyn Platform>,
     /// Programs tied to any profile, and the profiles.json timestamp they were read at.
     apps: HashSet<String>,
     apps_read: Option<SystemTime>,
@@ -28,6 +32,9 @@ pub struct Engine {
     relight: HashMap<String, Instant>,
     /// Devices that didn't answer [`Engine::lights_away`], and until when to keep trying.
     dim: HashMap<String, Instant>,
+    /// Keyboards that are dark because the screen is off or the screensaver runs, and their
+    /// profile says so ([`Engine::set_screen_dark`]).
+    dark: HashSet<String>,
     /// Layered lighting streamed while the tray runs. In a cell because applying a profile
     /// (`&self`) has to tell it to start its stream over.
     studio: RefCell<Studio>,
@@ -86,13 +93,15 @@ impl Engine {
         secbird_core::report::build(&self.api, &db).to_string()
     }
 
-    pub fn new() -> Result<Self> {
+    pub fn new(platform: Arc<dyn Platform>) -> Result<Self> {
+        let unavailable: Vec<&'static str> = platform.unavailable().into_iter().map(|(key, _)| key).collect();
         Ok(Self {
             api: HidApi::new()?,
             devices: Vec::new(),
             unsupported: Vec::new(),
             synapse: Vec::new(),
             foreground: None,
+            platform,
             apps: HashSet::new(),
             apps_read: None,
             live_dpi: HashMap::new(),
@@ -101,9 +110,15 @@ impl Engine {
             away: None,
             relight: HashMap::new(),
             dim: HashMap::new(),
-            studio: RefCell::new(Studio::default()),
+            dark: HashSet::new(),
+            studio: RefCell::new(Studio::with_unavailable(unavailable)),
             list_seq: 0,
         })
+    }
+
+    /// What the platform provides (running apps, Synapse, autostart, updates).
+    pub fn platform(&self) -> &Arc<dyn Platform> {
+        &self.platform
     }
 
     pub fn foreground(&self) -> Option<&str> {
@@ -235,7 +250,7 @@ impl Engine {
         }
     }
 
-    /// Per-key colors of wired keyboards and keypads, sent again. Leaving quick adjustment
+    /// Per-key colors of wired keyboards, keypads and laptops, sent again. Leaving quick adjustment
     /// mode (#45) leaves them dark, and the keyboard doesn't say when; Synapse streams
     /// frames all the time, so this does the same at a slow pace. Wireless boards are left
     /// alone: the traffic would keep them awake. Failures are left out, as for batteries.
@@ -248,11 +263,12 @@ impl Engine {
         let wired_boards = self.devices.iter().filter(|d| {
             d.matrix().is_some()
                 && d.spec.as_ref().is_some_and(|s| {
-                    !s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad)
+                    // Laptops have a keyboard too: their per-key colors go dark the same way.
+                    !s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad | secbird_core::Kind::Laptop)
                 })
         });
         let studio = self.studio.borrow();
-        for dev in wired_boards.filter(|d| !studio.is_streaming(&d.key())) {
+        for dev in wired_boards.filter(|d| !studio.is_streaming(&d.key()) && !self.dark.contains(&d.key())) {
             let p = store.for_device(dev);
             let name = p.effective(self.foreground()).to_string();
             p.refresh_frame(&name, dev);
@@ -310,6 +326,106 @@ impl Engine {
             self.dim.remove(key);
         }
         LightsRetry { done, gave_up }
+    }
+
+    /// The screen went off or the screensaver started (`dark`), or the reverse. Each keyboard
+    /// whose active profile turns its lights off with the screen fades out (or back in).
+    /// Called after a rescan too, so a keyboard that just arrived is handled as well.
+    pub fn set_screen_dark(&mut self, dark: bool) {
+        let mut store = match Self::store() {
+            Ok(store) => store,
+            Err(e) => {
+                secbird_core::log::append(&format!("screen lights: could not read profiles: {e}"));
+                return;
+            }
+        };
+        // A keyboard that is gone is forgotten, so one plugged back in starts from its profile.
+        let present: HashSet<String> = self.devices.iter().map(|d| d.key()).collect();
+        self.dark.retain(|k| present.contains(k));
+        let foreground = self.foreground().map(str::to_string);
+        secbird_core::log::diag(&format!(
+            "screen lights: screen dark={dark}, in front={}, keyboards={}",
+            foreground.as_deref().unwrap_or("(none)"),
+            self.devices.len()
+        ));
+        let mut back = Vec::new();
+        for dev in &self.devices {
+            let key = dev.key();
+            let p = store.for_device(dev);
+            let name = p.effective(foreground.as_deref()).to_string();
+            let flag = p.profiles.get(&name).and_then(|pr| pr.lights_off_with_screen);
+            let lighting_off = p.lighting_off;
+            let wanted = dark && !lighting_off && flag == Some(true);
+            let reason = if !dark {
+                "screen not dark"
+            } else if lighting_off {
+                "lighting control is off for this keyboard"
+            } else if flag != Some(true) {
+                "profile setting is not on"
+            } else {
+                "setting is on"
+            };
+            if dark || self.dark.contains(&key) {
+                secbird_core::log::diag(&format!(
+                    "screen lights: {} [{key}] profile '{name}' flag={flag:?} lighting_off={lighting_off} zones={} wanted={wanted} ({reason})",
+                    dev.name(),
+                    leds_of(dev).len()
+                ));
+            }
+            if wanted {
+                // Fade only the first time: a rescan while dark must not bring the light back up.
+                // A keyboard that just arrived is still lit, so it fades.
+                if self.dark.insert(key) {
+                    self.fade_zones_off(dev);
+                } else {
+                    for led in leds_of(dev) {
+                        log_zone(dev, led, "dark", dev.set_brightness_live(led, 0));
+                    }
+                }
+            } else if self.dark.remove(&key) {
+                self.restore_zones(dev);
+                back.push(key);
+            }
+        }
+        if !back.is_empty() {
+            secbird_core::log::diag(&format!("screen lights: back on for {} keyboard(s), profile re-applied", back.len()));
+            // The profile again, now that the lights may be shown.
+            let _ = self.apply(&back);
+        }
+    }
+
+    /// Fade one keyboard's zones from their current level down to off. The start is the
+    /// saved level scaled by the lock dimming, which is what the keyboard shows while lit.
+    fn fade_zones_off(&self, dev: &Device) {
+        let scale = self.away.unwrap_or(100) as u32;
+        for led in leds_of(dev) {
+            let result = match dev.brightness(led) {
+                Ok(saved) => {
+                    let start = (saved as u32 * scale / 100) as u8;
+                    secbird_core::log::diag(&format!("screen lights: {} zone {led} fading from {start}% to off", dev.name()));
+                    secbird_core::features::fade_zone_live(dev, led, start, 0)
+                }
+                Err(e) => Err(e),
+            };
+            log_zone(dev, led, "dark", result);
+        }
+    }
+
+    /// Bring one keyboard back with a fade from off up to its saved level, scaled by the lock
+    /// dimming if that is on. The profile is re-applied afterwards, at the same level.
+    fn restore_zones(&self, dev: &Device) {
+        let scale = self.away.unwrap_or(100) as u32;
+        for led in leds_of(dev) {
+            let result = match dev.brightness(led) {
+                Ok(saved) => {
+                    let target = (saved as u32 * scale / 100) as u8;
+                    secbird_core::log::diag(&format!("screen lights: {} zone {led} fading from off to {target}%", dev.name()));
+                    secbird_core::features::fade_zone_live(dev, led, 0, target)
+                }
+                Err(e) => Err(e),
+            };
+            log_zone(dev, led, "restore", result);
+        }
     }
 
     /// Back from [`Engine::lights_away`]: the saved brightness again, read from the device
@@ -378,7 +494,8 @@ impl Engine {
         let Ok(mut store) = Self::store() else { return Vec::new() };
         let mut failed = Vec::new();
         for dev in &self.devices {
-            if store.for_device(dev).lighting_off {
+            // Dark keyboards belong to set_screen_dark, not to the lock dimming.
+            if store.for_device(dev).lighting_off || self.dark.contains(&dev.key()) {
                 continue;
             }
             let leds: Vec<u8> = dev.spec.iter().flat_map(|s| s.leds.iter().map(|l| l.id)).collect();
@@ -424,7 +541,7 @@ impl Engine {
                 Unsupported { pid, name, reason, kind: spec.map(|s| s.kind) }
             })
             .collect();
-        self.synapse = secbird_core::debloat::synapse_running();
+        self.synapse = self.platform.synapse_running();
         if self.listed() != listed_before {
             self.list_seq += 1;
         }
@@ -488,7 +605,7 @@ impl Engine {
                     let p = store.for_device(dev);
                     // Lights stay down while away (a lock screen in front switches profiles);
                     // this copy of the store is never saved.
-                    p.lighting_off |= self.away.is_some();
+                    p.lighting_off |= self.away.is_some() || self.dark.contains(&dev.key());
                     let name = p.effective(self.foreground()).to_string();
                     let failures = p
                         .apply(&name, dev)
@@ -573,7 +690,7 @@ impl Engine {
         let path = config_dir().join("profiles.json");
         let ended = {
             let mut studio = self.studio.borrow_mut();
-            studio.tick(&self.devices, self.foreground(), &path, self.away.is_some(), paused);
+            studio.tick(&self.devices, self.foreground(), &path, self.away.is_some() || !self.dark.is_empty(), paused);
             for key in std::mem::take(&mut studio.gave_up) {
                 secbird_core::log::append(&format!("lighting: {} stopped taking frames, trying again every 5 s", self.names(&[key])));
             }
@@ -588,7 +705,7 @@ impl Engine {
         if keys.is_empty() {
             return Vec::new();
         }
-        for dev in self.devices.iter().filter(|d| keys.contains(&d.key())) {
+        for dev in self.devices.iter().filter(|d| keys.contains(&d.key()) && !self.dark.contains(&d.key())) {
             dev.show_saved_lighting();
         }
         self.apply(keys)
@@ -642,5 +759,22 @@ mod tests {
         assert!(expire(&mut until, now + Duration::from_secs(29)).is_empty());
         assert_eq!(expire(&mut until, now + Duration::from_secs(30)), ["00EA:A"]);
         assert!(until.is_empty());
+    }
+}
+
+/// The lighting zone ids a device has.
+fn leds_of(dev: &Device) -> Vec<u8> {
+    dev.spec.iter().flat_map(|s| s.leds.iter().map(|l| l.id)).collect()
+}
+
+/// One zone's outcome for the log. Failures are always written; the readback only with diagnostics.
+fn log_zone(dev: &Device, led: u8, why: &str, result: Result<()>) {
+    match result {
+        Ok(()) => secbird_core::log::diag(&format!(
+            "screen lights: {} zone {led} {why} ok; keyboard reports {}",
+            dev.name(),
+            dev.brightness_readback(led)
+        )),
+        Err(e) => secbird_core::log::append(&format!("screen lights: {} zone {led} {why} FAILED: {e}", dev.name())),
     }
 }

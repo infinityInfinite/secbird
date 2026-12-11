@@ -29,6 +29,9 @@ struct Running {
 }
 
 pub struct Studio {
+    /// Features this platform doesn't have, by the editor's key (for example "fx_audio"). A
+    /// scene that needs one is not run: it would paint black, over the profile's own colors.
+    pub unavailable: Vec<&'static str>,
     clock: Instant,
     tick: u32,
     running: HashMap<String, Running>,
@@ -66,6 +69,7 @@ fn battery_turn(tick: u32) -> bool {
 impl Default for Studio {
     fn default() -> Self {
         Studio {
+            unavailable: Vec::new(),
             clock: Instant::now(),
             tick: 0,
             running: HashMap::new(),
@@ -80,6 +84,11 @@ impl Default for Studio {
 }
 
 impl Studio {
+    /// A studio for a platform with these features missing (see [`Studio::unavailable`]).
+    pub fn with_unavailable(unavailable: Vec<&'static str>) -> Self {
+        Studio { unavailable, ..Studio::default() }
+    }
+
     pub fn now(&self) -> f32 {
         self.clock.elapsed().as_secs_f32()
     }
@@ -144,6 +153,14 @@ impl Studio {
 
     /// Re-read every device's scene when profiles.json changed. `foreground` picks the
     /// profile in use, as for everything else.
+    /// The platform feature a scene needs that this platform doesn't have, if any.
+    fn blocked_by(&self, scene: &Scene) -> Option<&'static str> {
+        [(Kind::Audio, "fx_audio"), (Kind::Screen, "fx_screen"), (Kind::Reactive, "fx_reactive"), (Kind::Ripple, "fx_reactive")]
+            .into_iter()
+            .find(|(kind, feature)| scene.uses(*kind) && self.unavailable.contains(feature))
+            .map(|(_, feature)| feature)
+    }
+
     fn read_scenes(&mut self, devices: &[Device], foreground: Option<&str>, path: &std::path::Path) {
         let stamp = std::fs::metadata(path).and_then(|m| m.modified()).ok();
         if !self.dirty && stamp == self.read_at {
@@ -163,6 +180,12 @@ impl Studio {
             let Some(scene) = p.profiles.get(&name).and_then(|p| p.studio.clone()).filter(Scene::is_on) else {
                 continue;
             };
+            if let Some(feature) = self.blocked_by(&scene) {
+                secbird_core::log::diag(&format!(
+                    "studio: {key} profile '{name}' has a scene that needs {feature}, which this platform doesn't have; not run"
+                ));
+                continue;
+            }
             let canvas = Canvas::for_device(dev, &p.layout);
             if canvas.pixels.is_empty() {
                 continue;

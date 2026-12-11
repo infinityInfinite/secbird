@@ -18,6 +18,8 @@ DEVICE:
                             when a device is missing or misbehaves (serials shortened)
   dock-test <red|spectrum|battery|off>
                             Test: set a mouse dock's own light once (#39)
+  diagnostics [on|off]      Detailed screen-light events in secbird.log, for a bug report.
+                            Off normally. Shows or sets it for the Linux tray (secbird-tray)
 
 SETTINGS (saved to the active profile):
   dpi [X[xY]]               Show or set DPI (e.g. 1600 or 1600x800)
@@ -30,6 +32,9 @@ SETTINGS (saved to the active profile):
   dimming [stays-lit|half|quarter|dark]
                             Laptops: what the keyboard backlight does when idle
                             (Synapse's Smart Dimming). Untested on hardware yet
+  screen-lights [on|off]    Keyboards and laptops: fade the lights out while the screen is off,
+                            for the active profile. On Linux, the tray (secbird-tray) must be
+                            running for it to act
   power [silent|balanced|performance|custom [CPU GPU]]
                             Blade laptops (beta): performance mode; custom takes CPU
                             boost 0-3 and GPU boost 0-2. Saved in the active profile
@@ -230,6 +235,18 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
     if hidraw_blocked(&api) {
         eprintln!("Note: Linux won't let this user open some Razer devices. Install the udev rule that comes");
         eprintln!("with Secretarybird (see the README, Linux), then unplug and replug them.");
+    }
+
+    if command == "diagnostics" {
+        match args.get(1).map(String::as_str) {
+            None => println!("Screen-light diagnostics: {}", if secbird_core::log::saved_diagnostics() { "on" } else { "off" }),
+            Some(v @ ("on" | "off")) => {
+                secbird_core::log::save_diagnostics(v == "on")?;
+                println!("Screen-light diagnostics: {v}. It takes effect at the next screen change.");
+            }
+            Some(_) => return Err(Error::InvalidArg("usage: diagnostics [on|off]".into())),
+        }
+        return Ok(());
     }
 
     if command == "report" {
@@ -474,6 +491,21 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                 println!("Keyboard when idle: {}", dimming_text(d));
                 Ok(())
             }
+        },
+        "screen-lights" => match rest.first().map(String::as_str) {
+            None => {
+                let p = store.for_device(dev);
+                let name = p.active.clone();
+                let on = p.profiles.get(&name).and_then(|pr| pr.lights_off_with_screen) == Some(true);
+                println!("Fade lights out when the screen sleeps ({name}): {}", if on { "on" } else { "off" });
+                Ok(())
+            }
+            Some(v @ ("on" | "off")) if rest.len() == 1 => {
+                actions::set_lights_off_with_screen(dev, &mut store, v == "on")?;
+                println!("Fade lights out when the screen sleeps: {v} (active profile)");
+                Ok(())
+            }
+            Some(_) => Err(Error::InvalidArg("usage: screen-lights [on|off]".into())),
         },
         "power" => match rest.first() {
             None => {

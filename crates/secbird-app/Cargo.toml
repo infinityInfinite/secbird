@@ -1,0 +1,12 @@
+[package]
+name = "secbird-app"
+description = "Secretarybird's shared tray code: lighting engine, studio, and web editor"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+secbird-core = { path = "../secbird-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

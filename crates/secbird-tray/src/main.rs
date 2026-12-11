@@ -6,19 +6,13 @@
 #[cfg(windows)]
 mod apps;
 #[cfg(windows)]
-mod engine;
-#[cfg(windows)]
 mod input;
 #[cfg(windows)]
 mod osd;
 #[cfg(windows)]
-mod server;
-#[cfg(windows)]
 mod sensors;
 #[cfg(windows)]
-mod settings;
-#[cfg(windows)]
-mod studio;
+mod platform;
 #[cfg(windows)]
 mod win;
 
@@ -35,13 +29,13 @@ fn main() {
 
 #[cfg(windows)]
 fn serve() {
-    let mut engine = match engine::Engine::new() {
+    let mut engine = match secbird_app::engine::Engine::new(std::sync::Arc::new(platform::WinPlatform)) {
         Ok(e) => e,
         Err(e) => return eprintln!("could not start HID access: {e}"),
     };
     engine.rescan();
     let engine = std::sync::Arc::new(std::sync::Mutex::new(engine));
-    match server::start(engine.clone()) {
+    match secbird_app::server::start(engine.clone()) {
         Ok(editor) => {
             println!("{}", editor.url);
             // Layered lighting runs here too, so Studio can be tried on SECBIRD_SIM devices.
@@ -54,7 +48,15 @@ fn serve() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
 fn main() {
-    eprintln!("secbird-tray only runs on Windows");
+    linux::run();
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
+fn main() {
+    eprintln!("secbird-tray runs on Windows and Linux only");
 }

@@ -1,8 +1,10 @@
-use crate::engine::{ApplyReport, Battery, Engine, LightsRetry, DIM_FOR, RELIGHT_FOR};
+use secbird_app::engine::{ApplyReport, Battery, Engine, LightsRetry, DIM_FOR, RELIGHT_FOR};
 use secbird_core::{log, Kind};
 use std::collections::{HashMap, HashSet};
-use crate::settings::{autostart_enabled, open_config_folder, set_autostart, TraySettings};
-use crate::{apps, osd, server};
+use secbird_app::settings::TraySettings;
+use crate::platform::{autostart_enabled, open_config_folder, set_autostart, WinPlatform};
+use crate::{apps, osd};
+use secbird_app::server;
 use std::ffi::CString;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use secbird_core::update::Release;
@@ -96,6 +98,9 @@ const STUDIO_FRAME_MS: u32 = 1000 / secbird_core::studio::FPS;
 const STUDIO_IDLE_MS: u32 = 500;
 /// [`App::follow_sleepers`] again, when the editor's server asked for it at a busy moment.
 const TIMER_SLEEPERS: usize = 9;
+/// Windows sends no event when the screensaver starts or stops, so it is asked this often.
+const TIMER_SCREENSAVER: usize = 11;
+const SCREENSAVER_MS: u32 = 2_000;
 
 const ID_REAPPLY: u32 = 1;
 const ID_FOLDER: u32 = 2;
@@ -171,6 +176,8 @@ struct App {
     /// The session is locked, or the screen is off: the lights go down if set (#48).
     locked: bool,
     screen_off: bool,
+    /// The screensaver is running (see [`App::check_screensaver`]).
+    screensaver: bool,
     /// Sound level and screen colour for the Audio and Screen effects, while used.
     sensors: crate::sensors::Sensors,
     /// Raw input, while used: key presses for Reactive and Ripple, and the watch for a
@@ -258,6 +265,13 @@ thread_local! {
     static APP: RefCell<Option<App>> = const { RefCell::new(None) };
 }
 
+/// Whether the screensaver is running right now.
+fn screensaver_running() -> bool {
+    let mut running: BOOL = 0;
+    unsafe { SystemParametersInfoW(SPI_GETSCREENSAVERRUNNING, 0, &mut running as *mut BOOL as *mut c_void, 0) };
+    running != 0
+}
+
 /// Run `f` on the app state. Returns `None` while the state is borrowed, which only
 /// happens if a message arrives re-entrantly.
 fn with_app<R>(f: impl FnOnce(&mut App) -> R) -> Option<R> {
@@ -299,7 +313,7 @@ pub fn run() {
             return;
         }
 
-        let engine = match Engine::new() {
+        let engine = match Engine::new(std::sync::Arc::new(WinPlatform)) {
             Ok(e) => e,
             Err(e) => {
                 let text = wide(&format!("Could not start HID access: {e}"));
@@ -338,7 +352,9 @@ pub fn run() {
         // Locking and the screen turning off, for the lights while away (#48). Windows
         // sends the display state once right away.
         WTSRegisterSessionNotification(hwnd, NOTIFY_FOR_THIS_SESSION);
-        RegisterPowerSettingNotification(hwnd, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE);
+        if RegisterPowerSettingNotification(hwnd, &GUID_CONSOLE_DISPLAY_STATE, DEVICE_NOTIFY_WINDOW_HANDLE) == 0 {
+            log::append("display: could not register for screen power events, so the lights cannot follow the screen");
+        }
         // Event-driven, no polling: Windows calls back on this thread when the window
         // in front changes, and nothing runs in between.
         TRAY_HWND.store(hwnd, Ordering::Relaxed);
@@ -384,6 +400,7 @@ pub fn run() {
                 installs,
                 locked: false,
                 screen_off: false,
+                screensaver: false,
                 sensors: Default::default(),
                 input: Default::default(),
                 studio_ms: STUDIO_IDLE_MS,
@@ -392,13 +409,16 @@ pub fn run() {
                 input_wakes_left: INPUT_WAKES,
             })
         });
+        secbird_core::log::set_diagnostics(TraySettings::load().diagnostics);
         log::append("tray started");
+        log::diag(&format!("screensaver running at start: {}", screensaver_running()));
         with_app(|app| app.announce_updated());
         with_app(|app| app.rescan());
         start_retries(hwnd, false);
         SetTimer(hwnd, TIMER_BATTERY, BATTERY_MS, None);
         SetTimer(hwnd, TIMER_BUTTONS, BUTTONS_MS, None);
         SetTimer(hwnd, TIMER_LIGHTS, LIGHTS_MS, None);
+        SetTimer(hwnd, TIMER_SCREENSAVER, SCREENSAVER_MS, None);
         SetTimer(hwnd, TIMER_STUDIO, STUDIO_IDLE_MS, None);
         SetTimer(hwnd, TIMER_FIRMWARE, FIRMWARE_FIRST_MS, None);
         if std::env::args().any(|a| a == "--editor") {
@@ -499,7 +519,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 if same_guid(&setting.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) {
                     // 0 off, 1 on, 2 dimmed (still on).
                     let off = setting.Data[0] == 0;
-                    with_app(|app| app.set_away(app.locked, off));
+                    log::diag(&format!("display: {}", if off { "off" } else { "on" }));
+                    if with_app(|app| {
+                        app.set_away(app.locked, off);
+                        app.set_screen_dark();
+                    })
+                    .is_none()
+                    {
+                        log::diag("display: change not handled, the app state was busy");
+                    }
                 }
             }
             TRUE as LRESULT
@@ -600,6 +628,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER if wparam == TIMER_BUTTONS => {
             with_app(|app| app.restore_lost_buttons());
+            0
+        }
+        WM_TIMER if wparam == TIMER_SCREENSAVER => {
+            if with_app(|app| app.check_screensaver()).is_none() {
+                log::diag("screensaver: check skipped, the app state was busy");
+            }
             0
         }
         WM_TIMER if wparam == TIMER_LIGHTS => {
@@ -749,6 +783,8 @@ impl App {
         if let Some(percent) = TraySettings::load().away_percent().filter(|_| self.engine().is_away()) {
             self.engine().lights_away(percent);
         }
+        // A keyboard that arrives while the screen is off goes dark too.
+        self.set_screen_dark();
     }
 
     /// Note which known wireless devices are plugged in but not answering, and watch for
@@ -808,6 +844,24 @@ impl App {
         if ms != self.studio_ms {
             self.studio_ms = ms;
             unsafe { SetTimer(self.hwnd, TIMER_STUDIO, ms, None) };
+        }
+    }
+
+    /// The screen is off or the screensaver runs: keyboards whose profile says so fade out
+    /// (see [`Engine::set_screen_dark`]).
+    fn set_screen_dark(&mut self) {
+        let dark = self.screen_off || self.screensaver;
+        self.engine().set_screen_dark(dark);
+    }
+
+    /// Windows sends no event when the screensaver starts or stops, so it is asked every
+    /// couple of seconds. Only a change is acted on.
+    fn check_screensaver(&mut self) {
+        let running = screensaver_running();
+        if running != self.screensaver {
+            log::diag(&format!("screensaver: {}", if running { "started" } else { "stopped" }));
+            self.screensaver = running;
+            self.set_screen_dark();
         }
     }
 

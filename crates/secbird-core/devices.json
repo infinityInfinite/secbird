@@ -206,7 +206,7 @@
 {"pid":"026D","name":"Blade 15 Advanced (Early 2021)","kind":"laptop","txid":"1F","lighting":"standard","leds":[{"name":"backlight","id":5},{"name":"logo","id":4}],"matrix":{"rows":6,"cols":16},"source":"openrazer"},
 {"pid":"026E","name":"Blade 17 Pro (Early 2021)","kind":"laptop","txid":"FF","lighting":"standard","leds":[{"name":"backlight","id":5}],"matrix":{"rows":6,"cols":16},"source":"openrazer"},
 {"pid":"026F","name":"Blade Base (Early 2021)","kind":"laptop","txid":"FF","lighting":"standard","leds":[{"name":"backlight","id":5}],"source":"openrazer"},
-{"pid":"0270","name":"Blade 14 (2021)","kind":"laptop","txid":"FF","lighting":"standard","leds":[{"name":"backlight","id":5}],"matrix":{"rows":6,"cols":16},"source":"openrazer"},
+{"pid":"0270","name":"Blade 14 (2021)","kind":"laptop","txid":"FF","lighting":"extended","leds":[{"name":"backlight","id":5}],"matrix":{"rows":6,"cols":16},"source":"openrazer"},
 {"pid":"0271","name":"BlackWidow V3 Mini HyperSpeed (Wireless)","kind":"keyboard","txid":"9F","lighting":"extended","leds":[{"name":"backlight","id":5}],"matrix":{"rows":5,"cols":16},"wireless":true,"source":"openrazer"},
 {"pid":"0276","name":"Blade 15 Advanced (Mid 2021)","kind":"laptop","txid":"FF","lighting":"standard","leds":[{"name":"backlight","id":5}],"matrix":{"rows":6,"cols":16},"source":"openrazer"},
 {"pid":"0279","name":"Blade 17 Pro (Mid 2021)","kind":"laptop","txid":"FF","lighting":"standard","leds":[{"name":"backlight","id":5}],"matrix":{"rows":6,"cols":16},"source":"openrazer"},

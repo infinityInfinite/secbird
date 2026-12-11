@@ -3,6 +3,7 @@
 
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Rotated to `secbird.log.old` beyond this size, so it never grows without bound.
@@ -10,6 +11,45 @@ const MAX_BYTES: u64 = 256 * 1024;
 
 pub fn path() -> PathBuf {
     crate::config_dir().join("secbird.log")
+}
+
+/// Detailed diagnostics (see [`diag`]): off unless the user turns them on in Settings.
+static DIAGNOSTICS: AtomicBool = AtomicBool::new(false);
+
+/// Turn the detailed diagnostics on or off. Set at startup from the saved setting, and again
+/// whenever the user changes it.
+pub fn set_diagnostics(on: bool) {
+    DIAGNOSTICS.store(on, Ordering::Relaxed);
+}
+
+/// Whether detailed diagnostics are being written.
+pub fn diagnostics() -> bool {
+    DIAGNOSTICS.load(Ordering::Relaxed)
+}
+
+/// The switch as saved for the command line (`secbird diagnostics on|off`), in
+/// `diagnostics.json` beside profiles.json. Off when missing or unreadable.
+pub fn saved_diagnostics() -> bool {
+    let path = crate::config_dir().join("diagnostics.json");
+    std::fs::read_to_string(path).ok().and_then(|s| serde_json::from_str::<bool>(&s).ok()).unwrap_or(false)
+}
+
+/// Save the command-line switch (see [`saved_diagnostics`]).
+pub fn save_diagnostics(on: bool) -> crate::Result<()> {
+    let path = crate::config_dir().join("diagnostics.json");
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let text = serde_json::to_string(&on).map_err(|e| crate::Error::Db(e.to_string()))?;
+    std::fs::write(&path, text).map_err(|e| crate::Error::Db(format!("{}: {e}", path.display())))
+}
+
+/// A detailed diagnostic line: written only while [`diagnostics`] is on, so the log stays
+/// small in everyday use. Failures that matter always go through [`append`] instead.
+pub fn diag(msg: &str) {
+    if diagnostics() {
+        append(msg);
+    }
 }
 
 pub fn append(msg: &str) {

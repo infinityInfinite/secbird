@@ -205,6 +205,7 @@ impl Device {
 
     /// [`Device::send_only`] with another transaction id (see [`DOCK_TXID`]).
     pub(crate) fn send_only_as(&self, txid: u8, command: Command, size: u8, args: &[u8]) -> Result<()> {
+        log_write(txid, command, args);
         let req = Report::request(txid, command, size, args);
         let mut buf = [0u8; REPORT_LEN + 1];
         buf[1..].copy_from_slice(&req.0);
@@ -308,6 +309,19 @@ fn connected_mouse_pid(args: &[u8]) -> Option<u16> {
 /// replies, which would otherwise pass for the dock's own. `echo`: only accept a reply
 /// whose arguments start with these bytes.
 #[allow(clippy::too_many_arguments)]
+/// Diagnostics: a write (not a read) sent to a device, with the thread that sent it. Off unless
+/// diagnostics are on, so it costs nothing in everyday use.
+fn log_write(txid: u8, command: Command, args: &[u8]) {
+    if command.id & 0x80 != 0 || !crate::log::diagnostics() {
+        return;
+    }
+    let thread = std::thread::current().name().unwrap_or("unnamed").to_string();
+    crate::log::diag(&format!(
+        "hid write from {thread}: {:02X}:{:02X} txid {txid:02X} args {args:02X?}",
+        command.class, command.id
+    ));
+}
+
 fn transact(
     hid: &dyn Transport,
     txid: u8,
@@ -318,6 +332,7 @@ fn transact(
     exact: bool,
     echo: &[u8],
 ) -> Result<Report> {
+    log_write(txid, command, args);
     let req = Report::request(txid, command, size, args);
     let tracing = trace_enabled();
     if tracing {

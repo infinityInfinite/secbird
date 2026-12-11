@@ -69,6 +69,13 @@ pub fn set_sleep_minutes(dev: &Device, store: &mut Store, minutes: u16) -> Resul
     store.save()
 }
 
+/// Lights fade out while the screen is off or the screensaver runs. Only saved: the tray or
+/// the tray acts on it when the screen changes, so nothing goes to the device now.
+pub fn set_lights_off_with_screen(dev: &Device, store: &mut Store, on: bool) -> Result<()> {
+    store.for_device(dev).active_mut().lights_off_with_screen = Some(on);
+    store.save()
+}
+
 pub fn set_dimming(dev: &Device, store: &mut Store, dimming: crate::Dimming) -> Result<()> {
     dev.set_dimming(dimming)?;
     store.for_device(dev).active_mut().dimming = Some(dimming.to_string());

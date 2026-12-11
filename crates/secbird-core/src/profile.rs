@@ -44,6 +44,11 @@ pub struct Profile {
     /// `dark`), see [`crate::Dimming`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimming: Option<String>,
+    /// Keyboards and laptops: fade the lights out while the screensaver runs or the monitor
+    /// sleeps, and back in after. Acted on by the tray (secbird-tray, Windows and Linux); nothing is
+    /// sent to the device for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lights_off_with_screen: Option<bool>,
     /// Laptops: performance mode (`silent`, `balanced`, `performance`, `custom:<cpu>:<gpu>`),
     /// see [`crate::laptop::Power`]. Per profile, so a profile tied to a game can turn it up.
     #[serde(default, skip_serializing_if = "Option::is_none")]

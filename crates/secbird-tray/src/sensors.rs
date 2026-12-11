@@ -2,7 +2,7 @@
 //! default output's peak meter, which Windows keeps anyway, so nothing is recorded) and the
 //! screen scaled down to a few pixels. Each runs on its own thread, only while a scene uses it.
 
-use crate::studio::Senses;
+use secbird_app::studio::Senses;
 use secbird_core::Rgb;
 use std::ffi::c_void;
 use std::ptr::{null, null_mut};

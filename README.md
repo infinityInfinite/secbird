@@ -108,6 +108,32 @@ Settings live in `~/.config/secretarybird`. `sudo ./install.sh --uninstall` remo
 If OpenRazer is installed, its daemon and Secretarybird can both change the same device; use
 one at a time. Bug reports from Linux are very welcome, with `secbird report` output.
 
+**Linux: the tray app.** `secbird-tray` runs the keyboard lights, profiles and the web editor in the
+background, and shows a tray icon where the desktop supports one (KDE; GNOME with the AppIndicator
+extension). Open it from the application menu. The editor opens in your browser. Without an icon
+host it runs without one: open it from the menu again, or stop it with `secbird-tray --quit`.
+"Start with the session" in the tray menu (or the Settings page) starts it when you log in.
+
+**Keyboard lights and the screen (Linux).** `secbird screen-lights on` makes a keyboard's lights
+fade out when the screen turns off and fade back in when it wakes, for the active profile. The tray
+must be running. On KDE under Wayland, it uses the screen-off timeouts KDE itself uses (in
+`~/.config/powerdevilrc`), re-read every few seconds, and the locked timeout while the session is
+locked, so a locked screen that is still on keeps its keyboard lit. It needs `dbus-monitor`
+(package `dbus`) to see the lock. Not tested on Linux hardware yet.
+
+Some features are not on Linux yet, and the editor shows them disabled with the reason: switching
+profiles by program (Wayland doesn't let an app see the window in front), the popups over the
+clock, the Music and Screen ambient effects, and Reactive and Ripple. `secbird diagnostics on`
+writes detailed events to `secbird.log` for a bug report; `secbird diagnostics off` turns that back off.
+
+On KDE under Wayland, the tray uses the screen-off timeouts KDE itself uses (in
+`~/.config/powerdevilrc`), re-reading them about every five seconds so a change in System Settings applies
+without a restart, and the locked timeout while the session is locked, so a locked screen that
+is still on keeps its keyboard lit. Without those, it falls back to the screensaver signal. It needs
+`dbus-monitor` (package `dbus`). Not tested on Linux hardware yet.
+`secbird diagnostics on` writes detailed events to `secbird.log` for a bug report; `secbird diagnostics off`
+turns that back off.
+
 ## Using it
 
 ![All devices on one screen](docs/overview.png)

@@ -221,7 +221,7 @@ impl Server {
         };
         let result = match (req.method.as_str(), req.path.as_str()) {
             ("GET", "/api/state") => Ok(state(&engine)),
-            ("GET", "/api/apps") => Ok(json!({ "apps": crate::apps::running() })),
+            ("GET", "/api/apps") => Ok(json!({ "apps": engine.platform().running_apps() })),
             ("GET", "/api/live") => {
                 let (seq, dpi) = engine.live_dpi();
                 let dpi = dpi.iter().map(|(k, (x, y))| (k.clone(), json!([x, y]))).collect::<serde_json::Map<_, _>>();
@@ -229,7 +229,7 @@ impl Server {
             }
             ("POST", "/api/rescan") => {
                 engine.rescan();
-                crate::win::rescanned();
+                engine.platform().rescanned();
                 Ok(state(&engine))
             }
             ("GET", "/api/settings") => Ok(settings_json(&engine)),
@@ -313,6 +313,9 @@ struct Body {
     /// Laptop keyboard when idle: stays-lit, half, quarter or dark.
     #[serde(default)]
     dimming: String,
+    /// Keyboard lights fade out while the screen is off or the screensaver runs.
+    #[serde(default)]
+    lights_off: bool,
     /// Blade laptops: performance mode, like `balanced` or `custom:2:1`.
     #[serde(default)]
     power: String,
@@ -432,6 +435,12 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 actions::set_dimming(dev, &mut store, b.dimming.parse()?)?;
                 Ok(json!({ "dimming": dev.dimming().ok().flatten().map(|d| d.to_string()) }))
             }
+            "/api/screen-lights" => {
+                actions::set_lights_off_with_screen(dev, &mut store, b.lights_off)?;
+                let profile = store.for_device(dev).active.clone();
+                secbird_core::log::append(&format!("screen lights: {} profile '{profile}' set to {}", dev.name(), b.lights_off));
+                Ok(json!({ "lights_off_with_screen": b.lights_off }))
+            }
             "/api/power" => {
                 actions::set_power(dev, &mut store, b.power.parse()?)?;
                 Ok(json!({ "power": dev.power().ok().flatten().map(|p| p.to_string()) }))
@@ -442,8 +451,10 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
             }
             // Fan speeds and temperatures, read each time the editor asks (every few
             // seconds while the Performance panel is open).
+            // The performance mode comes along, so a change made from the command line shows up.
             "/api/laptop-sensors" => Ok(json!(dev.laptop_sensors().map(|s| json!({
                 "fans": s.fans, "cpu_temp": s.cpu_temp, "gpu_temp": s.gpu_temp,
+                "power": dev.power().ok().flatten().map(|p| p.to_string()),
             })))),
             "/api/gaming" => {
                 actions::set_game_mode(dev, &mut store, b.game_mode.parse()?)?;
@@ -644,7 +655,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
     match attempt(engine) {
         Err(Error::Hid(_)) | Err(Error::NotFound(_)) | Err(Error::NoReply(_)) => {
             engine.rescan();
-            crate::win::rescanned();
+            engine.platform().rescanned();
             attempt(engine)
         }
         other => other,
@@ -679,6 +690,18 @@ fn sync(engine: &mut Engine, color: &str, effect: &str) -> Result<Value, Error> 
     Ok(json!({ "zones": zones, "devices": pids.len(), "skipped": skipped, "failed": failed, "state": state(engine) }))
 }
 
+/// Features this platform can't do, for the editor to show as disabled with the reason.
+fn unavailable_json(engine: &Engine) -> Value {
+    Value::Object(
+        engine
+            .platform()
+            .unavailable()
+            .into_iter()
+            .map(|(key, reason)| (key.to_string(), Value::String(reason.to_string())))
+            .collect(),
+    )
+}
+
 /// The app's own settings, for the editor's Settings page.
 fn settings_json(engine: &Engine) -> Value {
     let s = crate::settings::TraySettings::load();
@@ -686,7 +709,7 @@ fn settings_json(engine: &Engine) -> Value {
         "version": env!("CARGO_PKG_VERSION"),
         "repository": env!("CARGO_PKG_REPOSITORY"),
         "folder": config_dir().display().to_string(),
-        "autostart": crate::settings::autostart_enabled(),
+        "autostart": engine.platform().autostart(),
         "updates": !s.updates_off,
         "firmware_weekly": s.firmware_weekly,
         "popups": !s.popups_off,
@@ -694,19 +717,21 @@ fn settings_json(engine: &Engine) -> Value {
         "battery_warning_at": s.low_battery(),
         "auto_switch": !s.auto_switch_off,
         "away_lights": s.away_lights.as_deref().unwrap_or(""),
+        "diagnostics": s.diagnostics,
         "editor_language": s.editor_language(),
         "synapse": engine.synapse(),
+        "unavailable": unavailable_json(engine),
     })
 }
 
 /// Settings page actions that are about the app, not one device. `None` for other paths.
 fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, Error>> {
-    use crate::settings::{set_autostart, TraySettings};
+    use crate::settings::TraySettings;
     Some(match path {
         "/api/settings" => {
             let mut s = TraySettings::load();
             match b.key.as_str() {
-                "autostart" => set_autostart(b.on),
+                "autostart" => engine.platform().set_autostart(b.on),
                 "updates" => s.updates_off = !b.on,
                 "firmware_weekly" => s.firmware_weekly = b.on,
                 "popups" => s.popups_off = !b.on,
@@ -723,6 +748,11 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
                     s.battery_warning_at = Some(b.value);
                 }
                 "auto_switch" => s.auto_switch_off = !b.on,
+                "diagnostics" => {
+                    s.diagnostics = b.on;
+                    secbird_core::log::set_diagnostics(b.on);
+                    secbird_core::log::append(&format!("diagnostics {}", if b.on { "on" } else { "off" }));
+                }
                 "editor_language" => {
                     let want = b.data.as_str().unwrap_or_default();
                     if !crate::settings::EDITOR_LANGUAGES.contains(&want) {
@@ -754,7 +784,7 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
                 return Err(Error::Unsupported("this copy was unzipped, not installed, so it can't update itself; download the new version from the release page".into()));
             }
             let r = secbird_core::update::check()?.ok_or_else(|| Error::InvalidArg("you already have the latest version".into()))?;
-            if !crate::win::request_update(r.clone()) {
+            if !engine.platform().request_update(r.clone()) {
                 return Err(Error::Unsupported("the tray isn't running, so it can't update; start Secretarybird and try again".into()));
             }
             Ok(json!({ "version": r.version }))
@@ -768,7 +798,7 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
             Ok(json!({ "added": added, "state": state(engine) }))
         })(),
         "/api/open-folder" => {
-            crate::settings::open_config_folder();
+            engine.platform().open_config_folder();
             Ok(json!({}))
         }
         "/api/report" => Ok(json!({ "text": engine.report_text() })),
@@ -788,6 +818,7 @@ fn state(engine: &Engine) -> Value {
             "pid": format!("{:04X}", u.pid), "name": u.name, "reason": u.reason,
         })).collect::<Vec<_>>(),
         "synapse": engine.synapse(),
+        "unavailable": unavailable_json(engine),
         "list": engine.list_seq(),
     })
 }

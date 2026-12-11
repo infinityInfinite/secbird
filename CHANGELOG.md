@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-12-11
 
 ### Added
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
@@ -10,6 +10,21 @@
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
+- Linux: a tray app, `secbird-tray`, with the same editor as Windows. It shows a tray icon where the
+  desktop supports one (KDE; GNOME with the AppIndicator extension), and runs in the background
+  without one. Start it from the menu; "Start with the session" starts it at login.
+- Linux: keyboard lights fade out when the screen turns off and back in when it wakes (`secbird
+  screen-lights on`). Uses the screen-off timeouts KDE uses on Wayland, re-read every few seconds.
+  Moved from the command line (`screen-watch` is removed; the settings commands stay).
+- Screen-light diagnostics: Settings → Help → Screen-light diagnostics on Windows, `secbird diagnostics on`
+  on Linux. Writes detailed screen-light events to secbird.log. Off by default.
+- Linux features not yet available are shown disabled in the editor, with the reason: switching
+  profiles by program, the popups over the clock, the Music and Screen ambient effects, Reactive and
+  Ripple.
+- The Windows tray and the Linux tray now share their engine, editor and settings code (the new
+  `secbird-app` crate). Behavior on Windows is unchanged.
+- Keyboard lights fade out when the screen turns off or the screensaver starts, and back in when it
+  returns (Windows: the tray).
 
 ### Fixed
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
@@ -22,6 +37,9 @@
   receivers while accepting the Naga V3 Pro's `args[2]` reply byte), on-board slot writes
   are read back and retried up to 3 times, and "Put back" continues through remaining buttons
   and reports any that didn't stick at the end.
+- Performance: the Fans and Temperatures rows are one Status row, which opens the same readouts pane.
+- Blade 14 (2021) (PID 0270): lighting is now treated as the newer kind, which this laptop answers;
+  live brightness had been refused before reaching it.
 
 ## [0.6.3] - 2026-12-04
 

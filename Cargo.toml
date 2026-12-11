@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/secbird-core", "crates/secbird", "crates/secbird-tray"]
+members = ["crates/secbird-core", "crates/secbird", "crates/secbird-app", "crates/secbird-tray"]
 resolver = "2"
 
 [workspace.package]

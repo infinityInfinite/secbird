@@ -1,19 +1,7 @@
-//! The tray's own settings (`tray.json`), starting with Windows, and the settings folder:
-//! read by the tray and changed from its menu or the editor's Settings page.
+//! The tray's own settings (`tray.json`), and the settings folder: read by every platform's
+//! tray and changed from its menu or the editor's Settings page.
 
 use secbird_core::config_dir;
-use std::ptr::{null, null_mut};
-use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::System::Registry::*;
-use windows_sys::Win32::UI::Shell::ShellExecuteW;
-use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-
-const APP_NAME: &str = "Secretarybird";
-const RUN_KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-
-fn wide(s: &str) -> Vec<u16> {
-    s.encode_utf16().chain(std::iter::once(0)).collect()
-}
 
 /// Tray settings in `tray.json`.
 #[derive(Default, serde::Serialize, serde::Deserialize)]
@@ -51,6 +39,10 @@ pub struct TraySettings {
     /// Don't switch profiles when a program tied to one comes to the front.
     #[serde(default)]
     pub auto_switch_off: bool,
+    /// Write detailed screen-light and display events to `secbird.log`. Off until turned on;
+    /// meant for reproducing a problem, not everyday use.
+    #[serde(default)]
+    pub diagnostics: bool,
     /// What the lights do while the PC is locked or its screen is off (#48): "dim", "off",
     /// or left as they are when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -103,59 +95,6 @@ impl TraySettings {
             let _ = std::fs::create_dir_all(config_dir());
             let _ = std::fs::write(Self::path(), text);
         }
-    }
-}
-
-pub fn autostart_enabled() -> bool {
-    unsafe {
-        let mut key: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_READ, &mut key) != ERROR_SUCCESS {
-            return false;
-        }
-        let found =
-            RegQueryValueExW(key, wide(APP_NAME).as_ptr(), null(), null_mut(), null_mut(), null_mut()) == ERROR_SUCCESS;
-        RegCloseKey(key);
-        found
-    }
-}
-
-pub fn set_autostart(enable: bool) {
-    unsafe {
-        let mut key: HKEY = null_mut();
-        if RegOpenKeyExW(HKEY_CURRENT_USER, wide(RUN_KEY).as_ptr(), 0, KEY_SET_VALUE, &mut key) != ERROR_SUCCESS {
-            return;
-        }
-        if enable {
-            if let Ok(exe) = std::env::current_exe() {
-                let value = wide(&format!("\"{}\"", exe.display()));
-                RegSetValueExW(
-                    key,
-                    wide(APP_NAME).as_ptr(),
-                    0,
-                    REG_SZ,
-                    value.as_ptr() as *const u8,
-                    (value.len() * 2) as u32,
-                );
-            }
-        } else {
-            RegDeleteValueW(key, wide(APP_NAME).as_ptr());
-        }
-        RegCloseKey(key);
-    }
-}
-
-pub fn open_config_folder() {
-    let dir = config_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    unsafe {
-        ShellExecuteW(
-            null_mut(),
-            wide("open").as_ptr(),
-            wide(&dir.display().to_string()).as_ptr(),
-            null(),
-            null(),
-            SW_SHOWNORMAL,
-        );
     }
 }
 

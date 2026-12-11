@@ -1132,14 +1132,14 @@ function sections() {
   const power = [];
   if (dev.sleep) power.push({ key: 'sleep', label: uiText('Sleep when idle') });
   if (dev.dimming) power.push({ key: 'dimming', label: uiText('Keyboard when idle') });
+  if (dev.leds && dev.leds.length && (dev.kind === 'keyboard' || dev.kind === 'laptop')) power.push({ key: 'screenlights', label: uiText('Keyboard when screen sleeps') });
   if (power.length) s.push({ id: 'power', name: uiText('Power'), rows: power });
   // Blade laptops whose controller answers: mode and charge limit set here, fans and
   // temperatures shown live. The charge limit only where the laptop reports it back.
   if (dev.power) s.push({ id: 'perf', name: uiText('Performance'), rows: [
     { key: 'perf', label: uiText('Performance mode') },
     dev.charge_limit != null && { key: 'charge', label: uiText('Charge limit') },
-    { key: 'fans', label: uiText('Fans') },
-    { key: 'temps', label: uiText('Temperatures') },
+    { key: 'status', label: uiText('Status') },
   ].filter(Boolean) });
   if (dev.kind === 'headset' && dev.audio) {
     const has = (...names) => names.some(n => (dev.audio && dev.audio[n]) || (dev.audio_errors && dev.audio_errors[n]));
@@ -1189,6 +1189,7 @@ function railSummary(s) {
   if (s.id === 'macros') { const m = macroData[dev.id]; return m ? (m.macros.length ? plural(m.macros.length, 'macro') : uiText('None yet')) : uiText('On the device'); }
   if (s.id === 'power') {
     const sl = dev.sleep;
+    if (!sl && !dev.dimming) return dev.profile.lights_off_with_screen ? uiText('Off when screen sleeps') : uiText('Lights stay on');
     if (!sl) return uiText('When idle: ') + DIMMING[dev.dimming].toLowerCase();
     return sl.auto === false ? uiText('Never sleeps') : uiText('Sleeps after ') + sl.minutes + uiText(' min');
   }
@@ -1536,7 +1537,7 @@ function renderCompare() {
   secs.forEach(s => {
     const body = el('tbody');
     body.append(el('tr', { className: 'grp' }, el('th', { colSpan: span, scope: 'rowgroup', textContent: s.name + (s.id === 'buttons' && btnLayer === 'hypershift' ? ' · HyperShift' : '') })));
-    let rowsOf = s.loading ? [{ key: 'loading', label: uiText('Reading buttons…') }] : s.rows.filter(r => !['lighting-control', 'profile-onboard', 'charge', 'fans', 'temps'].includes(r.key));
+    let rowsOf = s.loading ? [{ key: 'loading', label: uiText('Reading buttons…') }] : s.rows.filter(r => !['lighting-control', 'charge', 'status'].includes(r.key));
     // A keyboard has a hundred keys: only those some profile changes.
     if (s.id === 'buttons' && isBoard() && !s.loading) {
       const skey = r => btnLayer === 'normal' ? r.name : r.name + '/hypershift';
@@ -1571,6 +1572,7 @@ function cellValue(key, name) {
   if (key === 'stages') { const st = stagesOf(name); return st ? st.active + ':' + st.list.join(' ') : ''; }
   if (key === 'sleep') { const sl = sleepOf(name); return sl ? sl.auto + ':' + sl.minutes : ''; }
   if (key === 'dimming') return dimmingOf(name) || '';
+  if (key === 'screenlights') return (name === dev.active ? dev.profile : prof(name)).lights_off_with_screen ? 'on' : '';
   if (key === 'gaming') return gamingOf(name) || '';
   if (key === 'scroll') return JSON.stringify(scrollOf(name) || '');
   if (key === 'macros' || key === 'onboard' || key === 'profile-onboard') return 'shared'; // the device's, the same in every profile
@@ -1631,10 +1633,14 @@ function cellView(key, name) {
   }
   // Kept by the laptop for every profile, and read live: the same in every column.
   if (key === 'charge') return [dev.charge_limit === 100 ? uiText('None') : `<span class="num">${dev.charge_limit}</span> %`];
-  if (key === 'fans' || key === 'temps') return [sensorText(key)];
+  if (key === 'status') return [esc(uiText('Fans and temperatures'))];
   if (key === 'dimming') {
     const d = dimmingOf(name);
     return [d ? DIMMING[d] : `<span class="unset">${esc(uiText('Not set'))}</span>`];
+  }
+  if (key === 'screenlights') {
+    const on = (name === dev.active ? dev.profile : prof(name)).lights_off_with_screen;
+    return [on ? uiText('Off when screen sleeps') : uiText('Stays on')];
   }
   if (key === 'scroll') {
     const w = scrollOf(name);
@@ -1720,9 +1726,10 @@ function buildEditor(host, r) {
   else if (r.key === 'stages') stagesEditor(box);
   else if (r.key === 'sleep') sleepEditor(box);
   else if (r.key === 'dimming') dimmingEditor(box);
+  else if (r.key === 'screenlights') screenLightsEditor(box);
   else if (r.key === 'perf') perfEditor(box);
   else if (r.key === 'charge') chargeEditor(box);
-  else if (r.key === 'fans' || r.key === 'temps') sensorsEditor(box);
+  else if (r.key === 'status') sensorsEditor(box);
   else if (r.key === 'gaming') gamingEditor(box);
   else if (r.key === 'scroll') scrollEditor(box);
   else if (r.key === 'onboard' || r.key === 'profile-onboard') onboardEditor(box);
@@ -2467,8 +2474,9 @@ function effectGallery(layer) {
   FX.forEach(([kind, name]) => {
     const colors = swap && layer.fx.colors && layer.fx.colors.length && kind !== 'fire' && kind !== 'audio' ? layer.fx.colors : FX_DEFAULT_COLORS[kind] || [];
     const noBattery = kind === 'battery' && dev.battery == null;
-    const b = el('button', { className: 'fxcard', role: 'listitem', ariaPressed: !!swap && layer.fx.kind === kind, disabled: noBattery,
-      title: noBattery ? uiText`${devLabel(dev)} reports no battery (wired), so this effect would stay dark` : FX_HINT[kind],
+    const why = unavailableWhy(fxFeature(kind));
+    const b = el('button', { className: 'fxcard', role: 'listitem', ariaPressed: !!swap && layer.fx.kind === kind, disabled: noBattery || !!why,
+      title: why || (noBattery ? uiText`${devLabel(dev)} reports no battery (wired), so this effect would stay dark` : FX_HINT[kind]),
       onclick: () => {
         if (swap) {
           const keep = layer.fx.colors && layer.fx.colors.length ? layer.fx.colors : FX_DEFAULT_COLORS[kind] || [];
@@ -2490,10 +2498,10 @@ function effectGallery(layer) {
 // No layers yet: whole scenes to start from, and the single effects.
 function startScenes() {
   const grid = el('div', { className: 'scenegrid' });
-  STUDIO_PRESETS.forEach(([name, hint, kind, make]) => grid.append(el('button', { className: 'scenecard', onclick: () => {
+  STUDIO_PRESETS.forEach(([name, hint, kind, make]) => { const why = unavailableWhy(fxFeature(kind)); grid.append(el('button', { className: 'scenecard', disabled: !!why, title: why || undefined, onclick: () => {
     studio.scene = { layers: make() }; studio.li = studio.scene.layers.length - 1; studio.view = 'settings'; studioChanged(true);
     toast(name + uiText(' · saved to ') + dev.active, false, () => { studio.scene = { layers: [] }; studioChanged(true); });
-  } }, fxThumb(kind, kind === 'starlight' ? ['FFFFFF', '88AAFF'] : FX_DEFAULT_COLORS[kind] || []), el('b', { textContent: name }), el('small', { textContent: hint }))));
+  } }, fxThumb(kind, kind === 'starlight' ? ['FFFFFF', '88AAFF'] : FX_DEFAULT_COLORS[kind] || []), el('b', { textContent: name }), el('small', { textContent: why || hint }))); });
   return el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('Start from a scene') }), grid,
     el('p', { className: 'note', textContent: uiText('Or add one effect with Add layer, and stack more on top.') }));
 }
@@ -2973,6 +2981,24 @@ function sleepEditor(box) {
 const DIMMING = { 'stays-lit': uiText('Stays lit'), half: uiText('Dims to half'), quarter: uiText('Dims to quarter'), dark: uiText('Turns off') };
 // [how bright the keyboard stays, the line under it]
 const DIM_INFO = { 'stays-lit': [1, uiText('Never dims')], half: [.5, uiText('50% brightness')], quarter: [.25, uiText('25% brightness')], dark: [0, uiText('Until a keypress')] };
+// Keyboards and laptops: lights fade out while the screen is off or the screensaver runs. The
+// tray does the work (Windows and Linux alike); this only records the choice.
+function screenLightsEditor(box) {
+  const on = el('input', { type: 'checkbox', className: 'switch', id: 'screenLights', checked: !!dev.profile.lights_off_with_screen,
+    onchange: async e => {
+      const want = e.target.checked;
+      try {
+        await api('/api/screen-lights', { lights_off: want });
+        dev.profile.lights_off_with_screen = want;
+        refreshCell('screenlights');
+        toast((want ? uiText('Lights fade out') : uiText('Lights stay on')) + uiText(' when the screen sleeps · saved to ') + dev.active);
+      } catch (err) { e.target.checked = !want; toast(err.message, true); }
+    } });
+  box.append(el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('When the screen sleeps') }),
+    el('div', { className: 'row' }, on, el('label', { htmlFor: 'screenLights', textContent: uiText('Fade the keyboard lights out') }))),
+    el('p', { className: 'note', textContent: uiText('When the screen turns off or the screensaver starts, the lights fade out, and fade back in when you return. This works while the Secretarybird tray (secbird-tray) is running. Nothing is saved on the keyboard.') }));
+}
+
 function dimmingOf(name) { return name === dev.active && dev.dimming ? dev.dimming : prof(name).dimming; }
 
 function dimmingEditor(box) {
@@ -3020,23 +3046,16 @@ function powerText(v, full) {
   if (!m) return uiText('Set elsewhere');
   return cpu == null || !full ? m[1] : uiText`${m[1]} · CPU ${(CPU_BOOST[cpu] || cpu).toLowerCase()}, GPU ${(GPU_BOOST[gpu] || gpu).toLowerCase()}`;
 }
-function sensorText(key) {
-  const s = laptopSensors[dev.id];
-  if (s === undefined) return '<span class="unset">…</span>';
-  if (key === 'fans') {
-    return s && s.fans.length ? s.fans.map(r => `<span class="num">${r}</span>`).join(' · ') + ' <small>rpm</small>'
-      : `<span class="unset">${esc(uiText('Not reported'))}</span>`;
-  }
-  return s && s.cpu_temp != null ? uiText`CPU ${`<span class="num">${s.cpu_temp}</span>`} °C · GPU ${`<span class="num">${s.gpu_temp ?? '–'}</span>`} °C`
-    : `<span class="unset">${esc(uiText('Not reported'))}</span>`;
-}
 // Every 3 seconds while the Performance section is in front; nothing is read otherwise.
 async function pollSensors() {
   if (document.hidden || !dev || !dev.power || showAll || showStudio || showSettings || view === 'compare' || section !== 'perf') return;
   const id = dev.id;
-  try { laptopSensors[id] = await api('/api/laptop-sensors', {}); } catch { return; }
+  let reading;
+  try { reading = await api('/api/laptop-sensors', {}); } catch { return; }
+  laptopSensors[id] = reading;
   if (!dev || dev.id !== id || section !== 'perf') return;
-  refreshCell('fans'); refreshCell('temps');
+  // The mode can be changed from the command line or another window: follow the device.
+  if (reading && reading.power && reading.power !== dev.power) { dev.power = reading.power; render(); return; }
   const r = $('pwrReadouts'); if (r) drawReadouts(r);
 }
 setInterval(pollSensors, 3000);
@@ -3716,12 +3735,16 @@ async function saveApps(name, apps, msg) {
 // The app's own options. What the tray reads (start with Windows, popups, checks) is kept in
 // tray.json by the tray; what only the editor uses (theme, motion) in this browser.
 let showSettings = false, appSettings = null;
+// What this platform can't do yet, with the reason (the server's list). Shown disabled, not hidden.
+let unavailable = {};
+const unavailableWhy = key => unavailable[key] || '';
+const fxFeature = kind => ({ audio: 'fx_audio', screen: 'fx_screen', reactive: 'fx_reactive', ripple: 'fx_reactive' })[kind];
 
 function renderSettings() {
   const box = $('settings');
   if (!appSettings) {
     box.replaceChildren(el('p', { className: 'empty', textContent: uiText('Reading the settings…') }));
-    api('/api/settings').then(r => { appSettings = r; if (showSettings) renderSettings(); }).catch(e => toast(e.message, true));
+    api('/api/settings').then(r => { appSettings = r; if (r.unavailable) unavailable = r.unavailable; if (showSettings) renderSettings(); }).catch(e => toast(e.message, true));
     return;
   }
   const top = box.scrollTop, a = appSettings;
@@ -3742,6 +3765,10 @@ function renderSettings() {
     catch (e) { toast(e.message, true); input.checked = !on; }
     input.disabled = false;
   });
+  // A switch the platform can't back: shown disabled, with its reason in the row's note.
+  const featureSwitch = (feature, key, label) => unavailableWhy(feature)
+    ? [el('input', { type: 'checkbox', className: 'switch', checked: false, disabled: true, ariaLabel: label })]
+    : traySwitch(key, label);
   const seg = (label, options, current, pick) => {
     const g = el('span', { className: 'seg', role: 'group', ariaLabel: label });
     options.forEach(([v, t]) => g.append(el('button', { textContent: t, ariaPressed: v === current, onclick: () => pick(v) })));
@@ -3775,7 +3802,7 @@ function renderSettings() {
   // Startup and games
   const startup = group(uiText('Startup and games'),
     row(uiText('Start with Windows'), uiText('Your settings go back on as soon as you sign in. Off means they only apply while Secretarybird is running.'), ...traySwitch('autostart', uiText('Start with Windows'))),
-    row(uiText('Switch profiles with games'), uiText('A profile tied to a program comes up while that program is in front, and goes back after.'), ...traySwitch('auto_switch', uiText('Switch profiles with games'))),
+    row(uiText('Switch profiles with games'), unavailableWhy('per_app') || uiText('A profile tied to a program comes up while that program is in front, and goes back after.'), ...featureSwitch('per_app', 'auto_switch', uiText('Switch profiles with games'))),
     row(uiText('Lights when away'), uiText('While the PC is locked or its screen is off, the lights dim to a quarter or turn off, and come back when you return. Nothing is saved on the devices.'),
       seg(uiText('Lights when away'), [['', uiText('Leave on')], ['dim', uiText('Dim')], ['off', uiText('Off')]], a.away_lights || '', async v => {
         try {
@@ -3835,7 +3862,7 @@ function renderSettings() {
     checkBtn.disabled = false;
   } });
   const notes = group(uiText('Notifications and checks'),
-    row(uiText('DPI and profile popups'), uiText('A small popup above the clock when DPI, the on-board profile or a game profile changes.'), ...traySwitch('popups', uiText('DPI and profile popups'))),
+    row(uiText('DPI and profile popups'), unavailableWhy('popups') || uiText('A small popup above the clock when DPI, the on-board profile or a game profile changes.'), ...featureSwitch('popups', 'popups', uiText('DPI and profile popups'))),
     row(uiText('Low battery warning'), uiText('A notification when a wireless device drops to ') + a.battery_warning_at + '%.',
       batteryLevel(),
       ...traySwitch('battery_warning', uiText('Low battery warning'))),
@@ -3881,6 +3908,7 @@ function renderSettings() {
   const mice = devices.filter(d => d.kind === 'mouse');
   const help = group(uiText('Help'),
     row(uiText('Device report'), uiText('A read-only description of your devices for a GitHub issue, when one is missing or misbehaves. Serial numbers are shortened.'), reportBtn),
+    row(uiText('Screen-light diagnostics'), uiText('Writes detailed events about the keyboard lights and the screen to secbird.log, for a bug report. Off normally, so the log stays small.'), ...traySwitch('diagnostics', uiText('Screen-light diagnostics'))),
     mice.length ? row(uiText('Restore all mouse buttons'), uiText('Every remapped button on every mouse back to what the mouse stores (factory or Synapse), and the remaps forgotten.'),
       el('button', { className: 'ghost', textContent: uiText('Restore all'), onclick: async () => {
         if (!confirm(uiText('Put every mouse button back to what the mouse stores?'))) return;
@@ -3987,6 +4015,7 @@ setInterval(pollLive, 1000);
 
 // Show a device list the tray sent, and note which one it is (`list`, see followList).
 function showState(s) {
+  if (s.unavailable) unavailable = s.unavailable;
   devices = s.devices; unsupported = s.unsupported || []; synapse = s.synapse || [];
   if (s.list !== undefined) listSeq = s.list;
   devices.forEach(d => { d.profile = d.profile || {}; d.profilesData = d.profilesData || {}; d.profilesData[d.active] = d.profile; });

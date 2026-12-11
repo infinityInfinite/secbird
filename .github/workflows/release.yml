@@ -20,14 +20,15 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: x86_64-unknown-linux-musl
-      - run: cargo test --release -p secbird-core -p secbird
-      - run: cargo build --release -p secbird --target x86_64-unknown-linux-musl
+      - run: cargo test --release -p secbird-core -p secbird -p secbird-app -p secbird-tray
+      - run: cargo build --release -p secbird -p secbird-tray --target x86_64-unknown-linux-musl
       - name: Tarball
         run: |
           version="${GITHUB_REF_NAME#v}"
           name="secbird-$version-linux-x86_64"
           mkdir -p "dist/$name"
-          cp target/x86_64-unknown-linux-musl/release/secbird packaging/linux/install.sh packaging/linux/70-secretarybird.rules README.md LICENSE-MIT LICENSE-APACHE NOTICE "dist/$name/"
+          cp target/x86_64-unknown-linux-musl/release/secbird target/x86_64-unknown-linux-musl/release/secbird-tray packaging/linux/install.sh packaging/linux/70-secretarybird.rules packaging/linux/secretarybird-tray.desktop README.md LICENSE-MIT LICENSE-APACHE NOTICE "dist/$name/"
+          cp assets/logo-64.png "dist/$name/secbird.png"
           chmod 755 "dist/$name/secbird" "dist/$name/install.sh"
           tar -C dist -czf "dist/$name.tar.gz" "$name"
       - uses: actions/upload-artifact@v4

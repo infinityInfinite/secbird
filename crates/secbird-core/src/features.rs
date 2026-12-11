@@ -465,6 +465,20 @@ impl Device {
         Ok(())
     }
 
+    /// For the log: what the keyboard reports for one zone, both the live level (what
+    /// [`Device::set_brightness_live`] sets) and the saved level (what a power cycle brings
+    /// back). [`Device::brightness`] reads only the saved slot, so it can't show a live write.
+    pub fn brightness_readback(&self, led: u8) -> String {
+        if self.lighting_for(led) != Lighting::Extended {
+            return "no live brightness on this lighting".to_string();
+        }
+        let read = |store: u8| match self.transact_led(led, cmd::MATRIX_BRIGHTNESS.get(), 3, &[store, led, 0]) {
+            Ok(r) => format!("{}", (r.args()[2] as u32 * 100 + 127) / 255),
+            Err(e) => format!("error ({e})"),
+        };
+        format!("live {}%, saved {}%", read(cmd::NOSTORE), read(cmd::VARSTORE))
+    }
+
     pub fn set_static_color(&self, led: u8, Rgb(r, g, b): Rgb) -> Result<()> {
         match self.lighting_for(led) {
             Lighting::Extended => {
@@ -580,6 +594,28 @@ fn snap(v: u16, min: u16, max: u16, step: u16) -> u16 {
     let step = step.max(1);
     let rounded = (v + step / 2) / step * step;
     rounded.clamp(min, max)
+}
+
+/// A light fade takes this many steps, this many milliseconds apart: about half a second.
+pub const FADE_STEPS: u32 = 12;
+pub const FADE_STEP_MS: u64 = 40;
+
+/// The level at step `step` (1 to `steps`) of a fade from `from` to `to` percent. The last
+/// step is exactly `to`.
+pub fn fade_level(from: u8, to: u8, step: u32, steps: u32) -> u8 {
+    let (from, to, step, steps) = (i64::from(from), i64::from(to), i64::from(step), i64::from(steps));
+    (from + (to - from) * step / steps) as u8
+}
+
+/// Fade one zone live from `from` to `to` percent, not saved (see
+/// [`Device::set_brightness_live`]). Blocks for about half a second.
+pub fn fade_zone_live(dev: &Device, led: u8, from: u8, to: u8) -> Result<()> {
+    for step in 1..FADE_STEPS {
+        // A step that doesn't land is fine: the next one or the last one still does.
+        let _ = dev.set_brightness_live(led, fade_level(from, to, step, FADE_STEPS));
+        std::thread::sleep(std::time::Duration::from_millis(FADE_STEP_MS));
+    }
+    dev.set_brightness_live(led, to)
 }
 
 #[cfg(test)]
@@ -702,5 +738,21 @@ mod tests {
     fn rgb_parses_hex() {
         assert_eq!("#FF8000".parse::<Rgb>().unwrap(), Rgb(255, 128, 0));
         assert!("12345".parse::<Rgb>().is_err());
+    }
+}
+
+#[cfg(test)]
+mod fade_tests {
+    use super::{fade_level, FADE_STEPS};
+
+    #[test]
+    fn fade_ends_exactly_on_target_and_moves_one_way() {
+        assert_eq!(fade_level(29, 0, FADE_STEPS, FADE_STEPS), 0);
+        assert_eq!(fade_level(0, 29, FADE_STEPS, FADE_STEPS), 29);
+        assert_eq!(fade_level(0, 100, FADE_STEPS, FADE_STEPS), 100);
+        let down: Vec<u8> = (1..=FADE_STEPS).map(|s| fade_level(80, 0, s, FADE_STEPS)).collect();
+        assert!(down.windows(2).all(|w| w[0] >= w[1]), "fade down must not rise: {down:?}");
+        let up: Vec<u8> = (1..=FADE_STEPS).map(|s| fade_level(0, 80, s, FADE_STEPS)).collect();
+        assert!(up.windows(2).all(|w| w[0] <= w[1]), "fade up must not fall: {up:?}");
     }
 }
