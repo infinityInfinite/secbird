@@ -846,6 +846,7 @@ fn device_json(dev: &Device) -> Value {
         Some(Kind::Mouse) => "mouse",
         Some(Kind::Keyboard) => "keyboard",
         Some(Kind::Headset) => "headset",
+        Some(Kind::Microphone) => "microphone",
         Some(Kind::Mousepad) => "mousepad",
         Some(Kind::Keypad) => "keypad",
         Some(Kind::Laptop) => "laptop",
@@ -907,6 +908,7 @@ fn device_json(dev: &Device) -> Value {
         "profilesData": profiles_data,
         "audio": audio,
         "audio_errors": audio_errors,
+        "mic": dev.mic_uac(),
     })
 }
 

@@ -161,6 +161,12 @@ impl Device {
         if crate::headset::is_headset(self.pid) {
             return Err(Error::Unsupported("this headset speaks HID audio reports, not Protocol 2.5".into()));
         }
+        // Compact-report microphones (Seiren V3 Mini 1532:056A) only implement command
+        // classes 0x00 (device info) and 0x08 (audio); every other class echoes the
+        // request bytes with status 0x02, which would fake mouse/keyboard/battery replies.
+        if self.transport.is_compact() && self.is_mic() && !matches!(command.class, 0x00 | 0x08) {
+            return Err(Error::Unsupported("not supported by this microphone".into()));
+        }
         transact(self.transport.as_ref(), self.txid, command, size, args, READ_RETRIES, false, &[])
     }
 
@@ -225,6 +231,18 @@ impl Device {
             return Err(Error::Unsupported("HID audio reports on this device".into()));
         }
         crate::headset::transact(self.transport.as_ref(), command, args)
+    }
+
+    pub(crate) fn transport_sim_mic_uac(&self) -> Option<crate::mic::MicUac> {
+        self.transport.sim_mic_uac()
+    }
+
+    pub(crate) fn transport_sim_set_mic_gain_db(&self, db: i16) -> Option<Result<i16>> {
+        self.transport.sim_set_mic_gain_db(db)
+    }
+
+    pub(crate) fn transport_sim_set_mic_uac_mute(&self, muted: bool) -> Option<Result<()>> {
+        self.transport.sim_set_mic_uac_mute(muted)
     }
 
     /// [`Device::transact`] for commands that write flash and answer slowly.
@@ -446,7 +464,8 @@ fn probe(api: &HidApi, c: &Candidate, txids: &[u8], spec: Option<DeviceSpec>) ->
 }
 
 /// Open one HID interface and probe it. If it doesn't answer the USB way, try each
-/// numbered feature report long enough for a Razer report (Bluetooth: #10, #51).
+/// numbered feature report long enough for a Razer report (Bluetooth: #10, #51), and then
+/// any 63-byte numbered feature report (compact Protocol 2.5, e.g. Seiren V3 Mini 056A).
 pub fn open_interface(
     api: &HidApi,
     path: &std::ffi::CStr,
@@ -455,18 +474,33 @@ pub fn open_interface(
     txids: &[u8],
     spec: Option<DeviceSpec>,
 ) -> Option<Device> {
-    let mut numbered: Vec<(u8, usize)> = crate::transport::feature_reports(api, path)
-        .into_iter()
+    let features = crate::transport::feature_reports(api, path);
+    let mut numbered: Vec<(u8, usize)> = features
+        .iter()
+        .copied()
         .filter(|&(id, len)| id != 0 && len >= REPORT_LEN)
         .collect();
     numbered.sort_by_key(|&(_, len)| len != REPORT_LEN); // exactly 90 bytes first
+    let compact: Vec<u8> = features
+        .iter()
+        .copied()
+        .filter(|&(id, len)| id != 0 && len == crate::transport::COMPACT_LEN)
+        .map(|(id, _)| id)
+        .collect();
     let hid = api.open_path(path).ok()?;
     if let Some(dev) = Device::open(Box::new(hid), pid, interface, path.to_owned(), txids, spec.clone()) {
         return Some(dev);
     }
-    numbered.into_iter().find_map(|(id, len)| {
+    if let Some(dev) = numbered.into_iter().find_map(|(id, len)| {
         let inner = api.open_path(path).ok()?;
         let transport = crate::transport::NumberedReport { inner, id, len };
+        Device::open(Box::new(transport), pid, interface, path.to_owned(), txids, spec.clone())
+    }) {
+        return Some(dev);
+    }
+    compact.into_iter().find_map(|id| {
+        let inner = api.open_path(path).ok()?;
+        let transport = crate::transport::CompactReport { inner, id };
         Device::open(Box::new(transport), pid, interface, path.to_owned(), txids, spec.clone())
     })
 }

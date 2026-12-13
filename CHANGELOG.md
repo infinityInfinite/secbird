@@ -10,6 +10,10 @@
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
+- Razer Seiren V3 Mini (`056A`): compact 63-byte Protocol 2.5 over HID feature report 7
+  (serial, firmware `1.1.0.0`, onboard hardware mute `08:08`/`08:88`) plus Windows USB audio
+  hardware gain (`-16..+15 dB`) and mute, supported in the core library, CLI (`secbird mic`
+  and `secbird audio`), profiles, `secbird report`, simulator (`SECBIRD_SIM=mic`), and editor.
 
 ### Fixed
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it

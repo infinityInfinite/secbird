@@ -193,6 +193,18 @@ pub const BUTTON_LIVE_SLOT: u8 = 0x00;
 /// Active saved on-board profile slot: `[slot]`. GET verified (Basilisk V3: 1 of 5).
 pub const ACTIVE_SLOT: Command = Command::new(0x05, 0x04);
 
+/// Audio class (08) microphone hardware mute: `[store, muted]` where `muted` is `0` (unmuted)
+/// or `1` (muted). Source: OpenRazer issue #2758 (`0x02, 0x08, 0x08` / `0x88`); GET and SET
+/// verified on Razer Seiren V3 Mini (`1532:056A`, compact 63-byte feature report 7), where
+/// `muted > 1` is ignored and bit 0 of input report 1 byte 2 mirrors the hardware mute state.
+pub const MIC_MUTE: Command = Command::new(0x08, 0x08);
+pub const MIC_MUTE_SIZE: u8 = 0x02;
+
+/// Three-byte device info register (`00:86`, read-only in `secbird report`). Verified on
+/// Razer Seiren V3 Mini (`1532:056A`, compact 63-byte feature report 7).
+pub const DEVICE_INFO_06: Command = Command::new(0x00, 0x06);
+pub const DEVICE_INFO_06_SIZE: u8 = 0x03;
+
 /// Polling rate code (sent to the device) for a rate in Hz.
 pub fn polling_code(hz: u32) -> Option<u8> {
     match hz {

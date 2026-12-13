@@ -246,6 +246,69 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             dock_leds: Vec::new(),
         };
     }
+    if dev.is_mic() {
+        let run_mic = |&(name, command, size): &(&'static str, Command, u8)| {
+            let (status, reply) = match dev.transact(command, size, &[]) {
+                Ok(r) => ("ok".to_string(), hex(&r.args()[..size as usize])),
+                Err(Error::Device { status, .. }) => (format!("{status:?}"), String::new()),
+                Err(Error::NoReply(_)) => ("no reply".to_string(), String::new()),
+                Err(e) => (e.to_string(), String::new()),
+            };
+            Probe { name, command: command.to_string(), status, reply }
+        };
+        let mut probes: Vec<Probe> = [
+            ("firmware (full)", cmd::FIRMWARE_EXT.get(), cmd::FIRMWARE_EXT_SIZE),
+            ("device mode", cmd::DEVICE_MODE.get(), cmd::DEVICE_MODE_SIZE),
+            ("device info", cmd::DEVICE_INFO_06.get(), cmd::DEVICE_INFO_06_SIZE),
+            ("hardware mic mute", cmd::MIC_MUTE.get(), cmd::MIC_MUTE_SIZE),
+        ]
+        .iter()
+        .map(run_mic)
+        .collect();
+        if let Some(uac) = dev.mic_uac() {
+            probes.push(Probe {
+                name: "uac gain",
+                command: "UAC".into(),
+                status: "ok".into(),
+                reply: format!(
+                    "{:+} dB ({}%, range {}..{:+} dB step {} dB)",
+                    uac.gain_db, uac.volume_percent, uac.min_db, uac.max_db, uac.step_db
+                ),
+            });
+            probes.push(Probe {
+                name: "uac mute",
+                command: "UAC".into(),
+                status: "ok".into(),
+                reply: if uac.uac_mute { "muted".into() } else { "unmuted".into() },
+            });
+            if let (Some(hz), Some(bits), Some(ch)) = (uac.sample_rate, uac.bit_depth, uac.channels) {
+                probes.push(Probe {
+                    name: "uac format",
+                    command: "UAC".into(),
+                    status: "ok".into(),
+                    reply: format!("{hz} Hz, {bits}-bit, {ch} ch"),
+                });
+            }
+        }
+        return DeviceReport {
+            pid: format!("{:04X}", dev.pid),
+            name: dev.name(),
+            in_database: dev.spec.is_some(),
+            simulated,
+            interface: dev.interface,
+            txid: format!("{:02X}", dev.txid),
+            report_id: dev.report_id(),
+            serial: match dev.serial() {
+                Ok(s) if !s.is_empty() && s.chars().all(|c| c.is_ascii_graphic()) => shorten(&s),
+                Ok(_) => "none".into(),
+                Err(_) => String::new(),
+            },
+            probes,
+            leds: Vec::new(),
+            dock: Vec::new(),
+            dock_leds: Vec::new(),
+        };
+    }
     let laptop = dev.spec.as_ref().is_none_or(|s| s.kind == crate::Kind::Laptop);
     let mouse = dev.spec.as_ref().is_some_and(|s| s.kind == crate::Kind::Mouse);
     let keyboard = laptop || dev.spec.as_ref().is_some_and(|s| matches!(s.kind, crate::Kind::Keyboard | crate::Kind::Keypad));
