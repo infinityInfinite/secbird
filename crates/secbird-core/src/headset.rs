@@ -163,6 +163,9 @@ fn decode_byte(raw: u8, eq: bool) -> i16 {
 
 impl Device {
     pub fn audio_read(&self, name: &str) -> Result<Vec<i16>> {
+        if self.is_mic() {
+            return self.mic_audio_read(name);
+        }
         if name == "eq-preset" {
             // 13 reports the legacy EQ selector; Valkyrie selects the active slot in
             // its EQ order table instead (the same table Synapse reads).
@@ -187,6 +190,9 @@ impl Device {
     }
 
     pub fn audio_set(&self, name: &str, values: &[i16]) -> Result<()> {
+        if self.is_mic() {
+            return self.mic_audio_set(name, values);
+        }
         let (set, args) = encode(name, values)?;
         if name == "eq-preset" {
             let mut orders = Vec::new();
@@ -235,6 +241,9 @@ impl Device {
     /// [`Self::audio_cached`] serves this from memory after the first read; the tray
     /// editor uses that, while reports and profile switches read fresh.
     pub fn audio_state(&self) -> (Settings, BTreeMap<String, String>) {
+        if self.is_mic() {
+            return self.mic_audio_state();
+        }
         let mut settings = Settings::new();
         let mut errors = BTreeMap::new();
         if is_headset(self.pid) {

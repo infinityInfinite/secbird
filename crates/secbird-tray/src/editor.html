@@ -748,7 +748,7 @@ const PRESETS = [['FF0000',uiText('Red')],['FF2800',uiText('Orange')],['FF9600',
                  ['0000FF',uiText('Blue')],['5000FF',uiText('Purple')],['FF00FF',uiText('Magenta')],['FF0028',uiText('Pink')],['FFFFFF',uiText('White')]];
 const NAMES = { scroll: uiText('Scroll wheel'), logo: uiText('Logo'), underglow: uiText('Underglow'), backlight: uiText('Backlight'), side: uiText('Side plate'), profile: uiText('Profile light'), dock: uiText('Dock') };
 const KINDS = { mouse: uiText('Mouse'), keyboard: uiText('Keyboard'), laptop: uiText('Laptop'), keypad: uiText('Keypad'), mousepad: uiText('Mousepad'),
-  headset: uiText('Headset'), accessory: uiText('Accessory'), unknown: uiText('Device') };
+  headset: uiText('Headset'), microphone: uiText('Microphone'), accessory: uiText('Accessory'), unknown: uiText('Device') };
 let devices = [], unsupported = [], synapse = [], dev = null, showAll = null, showStudio = false;
 let sel = null, section = null, view = 'work'; // selected tile, rail section, 'work' or 'compare'
 let btnFailed = {}, btnData = {}, onboardData = {}, macroData = {}, btnLayer = 'normal', brush = 'FF2800', painting = false, syncPicked = false;
@@ -960,6 +960,7 @@ const ART = {
   keypad: '<path d="M5 3h9a2 2 0 0 1 2 2v7l3.5 3.5V19a2 2 0 0 1-2 2H7a4 4 0 0 1-4-4V5a2 2 0 0 1 2-2z"/>' +
     [6.5, 9.5, 12.5].map(y => [6.5, 9.5, 12.5].map(x => `<circle class="f" cx="${x}" cy="${y}" r=".9"/>`).join('')).join(''),
   headset: '<path d="M4.5 15v-3a7.5 7.5 0 0 1 15 0v3"/><rect x="3" y="14" width="4.5" height="7" rx="1.5"/><rect x="16.5" y="14" width="4.5" height="7" rx="1.5"/>',
+  microphone: '<rect x="9" y="3" width="6" height="10" rx="3"/><path d="M6.5 10.5a5.5 5.5 0 0 0 11 0M12 16v4.5M8.5 20.5h7"/>',
   mousepad: '<path d="M6.5 6.5h14a1 1 0 0 1 1 1.2l-1.8 9.6a1.5 1.5 0 0 1-1.5 1.2h-14a1 1 0 0 1-1-1.2l1.8-9.6a1.5 1.5 0 0 1 1.5-1.2z"/><path d="M6 15.5h7" stroke-dasharray="1.6 1.6"/>',
   laptop: '<rect x="4.5" y="4.5" width="15" height="10.5" rx="1.5"/><path d="M2 19h20"/>',
   dongle: '<rect x="8" y="9" width="8" height="12.5" rx="2"/><path d="M10 9V3.5h4V9"/>',
@@ -1151,6 +1152,15 @@ function sections() {
       has('auto-off') && { key: 'audio:auto-off', label: uiText('Auto power-off') },
     ].filter(Boolean) });
   }
+  if (dev.kind === 'microphone' && dev.audio) {
+    const has = (...names) => names.some(n => (dev.audio && dev.audio[n]) || (dev.audio_errors && dev.audio_errors[n]));
+    const rows = [
+      has('mic-mute') && { key: 'audio:mic-mute', label: uiText('Hardware mute') },
+      has('mic-gain') && { key: 'audio:mic-gain', label: uiText('Microphone gain') },
+      has('uac-mute') && { key: 'audio:uac-mute', label: uiText('Windows mute') },
+    ].filter(Boolean);
+    if (rows.length) s.push({ id: 'audio', name: uiText('Microphone'), rows });
+  }
   const profileRows = [{ key: 'apps', label: uiText('Switches with') }];
   const mouseBtns = btnData[dev.id];
   if (dev.kind === 'mouse' && !(Array.isArray(mouseBtns) && !mouseBtns.length && !btnFailed[dev.id])) {
@@ -1192,7 +1202,15 @@ function railSummary(s) {
     if (!sl) return uiText('When idle: ') + DIMMING[dev.dimming].toLowerCase();
     return sl.auto === false ? uiText('Never sleeps') : uiText('Sleeps after ') + sl.minutes + uiText(' min');
   }
-  if (s.id === 'audio') return uiText('EQ, mic, noise cancelling');
+  if (s.id === 'audio') {
+    if (dev.kind === 'microphone') {
+      const a = dev.audio || {};
+      const muted = (a['mic-mute'] && a['mic-mute'][0]) || (a['uac-mute'] && a['uac-mute'][0]);
+      const gain = a['mic-gain'] ? (a['mic-gain'][0] > 0 ? '+' : '') + a['mic-gain'][0] + ' dB' : null;
+      return [muted ? uiText('Muted') : uiText('Active'), gain].filter(Boolean).join(' · ');
+    }
+    return uiText('EQ, mic, noise cancelling');
+  }
   if (s.id === 'perf') return powerText(dev.power) + ' · ' + uiText('beta');
   if (s.id === 'profile') { const a = p.apps || []; return a.length ? a.join(', ') : uiText('No games yet'); }
   if (s.id === 'device') return dev.firmware ? uiText('Firmware ') + dev.firmware : (KINDS[dev.kind] || uiText('Device'));
@@ -1736,7 +1754,8 @@ const AUDIO_BANDS = ['31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '1
 const MIC_PRESETS = [[32, uiText('Default')], [33, uiText('Flat')], [34, uiText('Broadcast')], [35, uiText('Esports')]];
 const AUDIO_SLOTS = [uiText('Default'), uiText('Game'), uiText('Music'), uiText('Movie'), uiText('Esports 1'), uiText('Esports 2')];
 const AUDIO_LABELS = { anc: uiText('Noise cancelling'), 'eq-preset': uiText('Active EQ slot'), 'mic-preset': uiText('Microphone preset'),
-  'mic-eq': uiText('Microphone EQ'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Microphone mute') };
+  'mic-eq': uiText('Microphone EQ'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Hardware mute'),
+  'mic-gain': uiText('Microphone gain'), 'uac-mute': uiText('Windows mute') };
 const audioLabel = name => name !== 'eq-preset' && name.startsWith('eq-') ? uiText('Speaker EQ') : (AUDIO_LABELS[name] || name);
 const audioValue = name => dev.audio && dev.audio[name];
 const audioError = name => dev.audio_errors && dev.audio_errors[name];
@@ -1766,6 +1785,13 @@ function audioSummary(part, a) {
   }
   if (part === 'sidetone') return a.sidetone ? (a.sidetone[0] ? `<span class="num">${a.sidetone[0]}</span>%` : '<span class="sw off"></span>' + uiText('Off')) : unset(uiText('Not read'));
   if (part === 'auto-off') return a['auto-off'] ? (a['auto-off'][0] ? uiText`After ${`<span class="num">${a['auto-off'][0]}</span>`} min` : uiText('Never')) : unset(uiText('Not read'));
+  if (part === 'mic-mute') return a['mic-mute'] ? (a['mic-mute'][0] ? '<span class="sw off"></span>' + uiText('Muted') : '<span class="sw"></span>' + uiText('Not muted')) : unset(uiText('Not read'));
+  if (part === 'uac-mute') return a['uac-mute'] ? (a['uac-mute'][0] ? '<span class="sw off"></span>' + uiText('Muted') : '<span class="sw"></span>' + uiText('Not muted')) : unset(uiText('Not read'));
+  if (part === 'mic-gain') {
+    if (!a['mic-gain']) return unset(uiText('Not read'));
+    const db = a['mic-gain'][0], pct = dev.mic ? ` · ${dev.mic.volume_percent}%` : '';
+    return `<span class="num">${db > 0 ? '+' : ''}${db} dB</span>${pct}`;
+  }
   return '';
 }
 
@@ -1780,7 +1806,9 @@ function audioEditor(host, part) {
       const r = await api('/api/audio', { name, values });
       Object.assign(dev, r.device);
       renderWork();
-      toast(uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
+      toast(dev.kind === 'microphone'
+        ? uiText`${audioLabel(name)} saved on the microphone · profile ${dev.active}`
+        : uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
     } catch (e) { toast(e.message, true); renderWork(); }
   };
   const choices = (label, list, current, pick) => {
@@ -1912,6 +1940,28 @@ function audioEditor(host, part) {
     else box.append(group(uiText('Turn off when idle'), choices(uiText('Automatic power-off'), [[0, uiText('Never')], [5, '5 min'], [15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '60 min']],
       audio['auto-off'][0], v => save('auto-off', [v])),
       el('p', { className: 'note', textContent: uiText('The headset switches itself off after this long without sound.') })));
+  } else if (part === 'mic-mute') {
+    if (!audio['mic-mute']) box.append(failed('mic-mute'));
+    else box.append(group(uiText('Hardware mute'), choices(uiText('Hardware mute'), [[0, uiText('Not muted')], [1, uiText('Muted')]],
+      audio['mic-mute'][0], v => save('mic-mute', [v])),
+      el('p', { className: 'note', textContent: uiText('Controls the microphone’s onboard mute state over USB HID.') })));
+  } else if (part === 'mic-gain') {
+    if (!audio['mic-gain']) box.append(failed('mic-gain'));
+    else {
+      const min = dev.mic ? dev.mic.min_db : -16, max = dev.mic ? dev.mic.max_db : 15;
+      const fmt = dev.mic && dev.mic.sample_rate
+        ? `${(dev.mic.sample_rate / 1000).toFixed(dev.mic.sample_rate % 1000 ? 1 : 0)} kHz · ${dev.mic.bit_depth}-bit · ${dev.mic.channels === 1 ? uiText('Mono') : dev.mic.channels + ' ch'}`
+        : '';
+      box.append(group(uiText('Microphone gain'),
+        slider(uiText('Microphone gain'), min, max, audio['mic-gain'][0], v => (v > 0 ? '+' : '') + v + ' dB', v => save('mic-gain', [v])),
+        el('p', { className: 'note', textContent: uiText('Hardware gain exposed by the microphone’s USB audio mixer.') }),
+        fmt ? el('p', { className: 'note', textContent: uiText('Audio format: ') + fmt }) : null));
+    }
+  } else if (part === 'uac-mute') {
+    if (!audio['uac-mute']) box.append(failed('uac-mute'));
+    else box.append(group(uiText('Windows mute'), choices(uiText('Windows mute'), [[0, uiText('Not muted')], [1, uiText('Muted')]],
+      audio['uac-mute'][0], v => save('uac-mute', [v])),
+      el('p', { className: 'note', textContent: uiText('Mutes this microphone in Windows sound settings.') })));
   }
   host.append(box);
 }

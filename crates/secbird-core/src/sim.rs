@@ -885,6 +885,12 @@ pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
         let pid = crate::headset::PID;
         return Device::open(Box::new(HeadsetSim::new()), pid, 5, path, &[], db.get(pid).cloned());
     }
+    if name == "mic" {
+        let path = CString::new("sim:mic").expect("no NUL");
+        let pid = crate::mic::SEIREN_V3_MINI_PID;
+        let transport = crate::transport::CompactReport { inner: MicSim::new(), id: 7 };
+        return Device::open(Box::new(transport), pid, 2, path, &TXID_CANDIDATES, db.get(pid).cloned());
+    }
     let (sim, pid) = preset(name)?;
     // Fake product ids carry their own spec; real ones use the device list, as for hardware.
     let spec = Sim::spec_for(pid).or_else(|| db.get(pid).cloned());
@@ -894,10 +900,10 @@ pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
 }
 
 /// Every preset `SECBIRD_SIM=all` loads.
-pub const PRESETS: [&str; 24] = [
+pub const PRESETS: [&str; 25] = [
     "mouse", "wireless", "keyboard", "old-keyboard", "naga", "cobra", "dock", "dock-v2", "hyperpolling", "blackwidow",
     "goliathus", "firefly", "blade", "base-station", "naga-v2-pro", "huntsman", "blackwidow-v4", "deathstalker-tkl",
-    "mini", "tartarus-pro", "tartarus-v2", "ornata", "blade-16", "headset",
+    "mini", "tartarus-pro", "tartarus-v2", "ornata", "blade-16", "headset", "mic",
 ];
 
 /// A simulated device by name. The later ones copy devices users reported, under their real
@@ -1195,6 +1201,134 @@ impl Transport for HeadsetSim {
     }
 }
 
+/// A Razer Seiren V3 Mini (`1532:056A`), answering compact 63-byte Protocol 2.5 on
+/// Feature Report ID 7 and simulating its UAC Feature Unit 6 (`-16..+15 dB`, 1 dB step)
+/// the way real hardware behaves:
+/// - `00:82` serial, `00:84` mode, `00:86` 3-byte info, `00:87` full firmware (`1.1.0.0`),
+///   short `00:81` refused (`NotSupported`).
+/// - `08:88`/`08:08` hardware mute starts uninitialized (`0xFF 0xFF`), ignores `muted > 1`.
+/// - Unimplemented classes echo request bytes with `status = 0x02` (real firmware quirk).
+#[derive(Clone)]
+pub struct MicSim(Arc<Mutex<MicState>>);
+
+struct MicState {
+    serial: String,
+    firmware: [u8; 4],
+    info_06: [u8; 3],
+    hw_mute: [u8; 2],
+    uac: crate::mic::MicUac,
+    pending: [u8; 64],
+    log: Vec<Command>,
+}
+
+impl MicSim {
+    pub fn new() -> Self {
+        MicSim(Arc::new(Mutex::new(MicState {
+            serial: "SIMSEIRENV3M001".into(),
+            firmware: [1, 1, 0, 0],
+            info_06: [0, 0, 0],
+            // Matches fresh boot before the first HID mute write on real Seiren V3 Mini.
+            hw_mute: [0xFF, 0xFF],
+            uac: crate::mic::MicUac {
+                gain_db: 3,
+                min_db: -16,
+                max_db: 15,
+                step_db: 1,
+                volume_percent: 65,
+                uac_mute: false,
+                sample_rate: Some(48000),
+                bit_depth: Some(24),
+                channels: Some(1),
+            },
+            pending: [0; 64],
+            log: Vec::new(),
+        })))
+    }
+}
+
+impl Default for MicSim {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Transport for MicSim {
+    fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+        if data.len() != 64 || data[0] != 7 {
+            return Err(Error::InvalidArg("simulated mic expects 64-byte feature report 7".into()));
+        }
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let cls = data[7];
+        let cid = data[8];
+        s.log.push(Command::new(cls, cid));
+        let mut reply = [0u8; 64];
+        reply.copy_from_slice(data);
+        reply[1] = 2; // Success by default (unknown classes echo request bytes, as on hardware)
+        match cls {
+            0x00 => match cid {
+                0x82 => {
+                    let b = s.serial.as_bytes();
+                    let n = b.len().min(22);
+                    reply[9..9 + 22].fill(0);
+                    reply[9..9 + n].copy_from_slice(&b[..n]);
+                }
+                0x84 => reply[9] = 0x00,
+                0x86 => reply[9..12].copy_from_slice(&s.info_06),
+                0x06 => s.info_06.copy_from_slice(&data[9..12]),
+                0x87 => reply[9..13].copy_from_slice(&s.firmware),
+                _ => reply[1] = 5, // NotSupported
+            },
+            0x08 => match cid {
+                0x88 => reply[9..11].copy_from_slice(&s.hw_mute),
+                0x08 => {
+                    if data[10] <= 1 {
+                        s.hw_mute = [data[9], data[10]];
+                    }
+                }
+                _ => reply[1] = 5,
+            },
+            _ => {}
+        }
+        let mut payload = [0u8; crate::transport::COMPACT_LEN];
+        payload.copy_from_slice(&reply[1..]);
+        reply[62] = crate::transport::compact_checksum(&payload);
+        s.pending = reply;
+        Ok(())
+    }
+
+    fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+        if buf.len() != 64 || buf[0] != 7 {
+            return Err(Error::InvalidArg("simulated mic expects 64-byte feature report 7".into()));
+        }
+        let s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        buf.copy_from_slice(&s.pending);
+        Ok(64)
+    }
+
+    fn read_delay(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    fn sim_mic_uac(&self) -> Option<crate::mic::MicUac> {
+        Some(self.0.lock().unwrap_or_else(|e| e.into_inner()).uac.clone())
+    }
+
+    fn sim_set_mic_gain_db(&self, db: i16) -> Option<Result<i16>> {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let clamped = s.uac.clamp_db(db);
+        s.uac.gain_db = clamped;
+        let span = (s.uac.max_db - s.uac.min_db).max(1) as f32;
+        s.uac.volume_percent = (((clamped - s.uac.min_db) as f32 / span) * 100.0).round() as u8;
+        Some(Ok(clamped))
+    }
+
+    fn sim_set_mic_uac_mute(&self, muted: bool) -> Option<Result<()>> {
+        let mut s = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        s.uac.uac_mute = muted;
+        Some(Ok(()))
+    }
+}
+
 /// Every key in [`crate::buttons::KEYS`] typing itself, in the live and saved slot, on both
 /// layers. How a keyboard that takes 02:0D might answer; no real one has been seen yet.
 fn with_keys(s: &mut SimState) {
@@ -1244,6 +1378,72 @@ mod tests {
         assert_eq!(dev.audio_read("sidetone").unwrap(), vec![70]);
         assert_eq!(dev.audio_read("eq-2").unwrap(), vec![-3, -2, 0, 0, 1, 2, 3, 4, 5, 6]);
         assert_eq!(dev.audio_read("eq-preset").unwrap(), vec![2]);
+    }
+
+    #[test]
+    fn simulated_seiren_v3_mini_compact_protocol_and_uac() {
+        let db = crate::db::Db::builtin().unwrap();
+        let mic = MicSim::new();
+        let transport = crate::transport::CompactReport { inner: mic.clone(), id: 7 };
+        let pid = crate::mic::SEIREN_V3_MINI_PID;
+        let dev = Device::open(
+            Box::new(transport), pid, 2, CString::new("sim:mic").unwrap(), &TXID_CANDIDATES, db.get(pid).cloned(),
+        ).expect("simulated Seiren V3 Mini opens over report 7");
+
+        assert_eq!(dev.name(), "Razer Seiren V3 Mini");
+        assert!(dev.is_mic());
+        assert_eq!(dev.report_id(), 7);
+        assert_eq!(dev.serial, "SIMSEIRENV3M001");
+        assert!(dev.firmware().is_err(), "short 00:81 is unsupported on Seiren V3 Mini");
+        assert_eq!(dev.firmware_version().unwrap(), "1.1.0.0");
+
+        // Unimplemented classes echo on real firmware, so non-00/08 queries must stay unsupported.
+        assert!(dev.dpi().is_err());
+        assert_eq!(dev.battery().unwrap(), None);
+        assert!(dev.scroll_wheel().unwrap().is_none());
+        assert!(dev.macro_storage().is_err());
+        assert!(dev.power().unwrap().is_none());
+        // Verify open_preset("mic", &db) also opens cleanly for SECBIRD_SIM=mic / all.
+        let preset_dev = open_preset("mic", &db).expect("mic preset opens");
+        assert_eq!(preset_dev.name(), "Razer Seiren V3 Mini");
+
+        // Hardware mute starts uninitialized (0xFF 0xFF) -> reads as unmuted, then round-trips.
+        assert!(!dev.mic_mute().unwrap());
+        dev.set_mic_mute(true).unwrap();
+        assert!(dev.mic_mute().unwrap());
+        dev.audio_set("mic-mute", &[0]).unwrap();
+        assert_eq!(dev.audio_read("mic-mute").unwrap(), vec![0]);
+        assert!(dev.audio_set("mic-mute", &[2]).is_err());
+
+        // UAC gain and UAC mute round-trip via both Device methods and audio_* / Profile::apply.
+        let uac = dev.mic_uac().unwrap();
+        assert_eq!((uac.gain_db, uac.min_db, uac.max_db, uac.uac_mute), (3, -16, 15, false));
+        assert!(dev.audio_set("mic-gain", &[20]).is_err(), "out-of-range gain rejected");
+        dev.audio_set("mic-gain", &[-4]).unwrap();
+        dev.audio_set("uac-mute", &[1]).unwrap();
+        assert_eq!(dev.audio_read("mic-gain").unwrap(), vec![-4]);
+        assert_eq!(dev.audio_read("uac-mute").unwrap(), vec![1]);
+
+        let profile = Profile {
+            audio: BTreeMap::from([
+                ("mic-mute".to_string(), vec![1]),
+                ("mic-gain".to_string(), vec![6]),
+                ("uac-mute".to_string(), vec![0]),
+            ]),
+            ..Default::default()
+        };
+        let applied = profile.apply(&dev);
+        assert!(applied.iter().all(|a| a.result.is_ok()), "{applied:?}");
+        assert_eq!(dev.audio_read("mic-mute").unwrap(), vec![1]);
+        assert_eq!(dev.audio_read("mic-gain").unwrap(), vec![6]);
+        assert_eq!(dev.audio_read("uac-mute").unwrap(), vec![0]);
+
+        // secbird report is strictly read-only (only GET commands sent).
+        mic.0.lock().unwrap().log.clear();
+        let rep = crate::report::probe(&dev, true);
+        assert!(mic.0.lock().unwrap().log.iter().all(|c| c.id & 0x80 != 0), "report sends GETs only");
+        assert!(rep.probes.iter().all(|p| p.status == "ok"), "{:#?}", rep.probes);
+        assert!(rep.leds.is_empty());
     }
 
     #[test]
@@ -1605,8 +1805,8 @@ mod tests {
     #[test]
     fn every_preset_opens_with_its_real_spec() {
         let db = crate::db::Db::builtin().unwrap();
-        // The headset speaks its own protocol: its own test above.
-        for name in PRESETS.into_iter().filter(|&n| n != "headset") {
+        // The headset and mic speak their own transports: their own tests above.
+        for name in PRESETS.into_iter().filter(|&n| !matches!(n, "headset" | "mic")) {
             let (sim, pid) = preset(name).unwrap();
             let spec = Sim::spec_for(pid).or_else(|| db.get(pid).cloned());
             assert!(spec.is_some(), "{name}: no spec");

@@ -263,6 +263,7 @@
 {"pid":"0520","name":"Kraken Tournament Edition","kind":"headset","lighting":"kraken","source":"openrazer"},
 {"pid":"0527","name":"Kraken Ultimate","kind":"headset","lighting":"kraken","source":"openrazer"},
 {"pid":"0560","name":"Kraken Kitty V2","kind":"headset","lighting":"kraken","source":"openrazer"},
+{"pid":"056A","name":"Razer Seiren V3 Mini","kind":"microphone","interface":2,"txid":"1F","source":"verified on hardware: compact 63-byte Protocol 2.5 on feature report 7 (usage 000C:0001 / FF07), serial 00:82, firmware 00:87 (1.1.0.0), hardware mic mute 08:08/08:88 (OpenRazer #2758), and UAC Feature Unit 6 hardware gain (-16..+15 dB, 1 dB step) and mute"},
 {"pid":"0576","name":"BlackShark V3 Pro (Wired)","kind":"headset","interface":5,"source":"HID64 on FF14:0001 verified on hardware: battery/charging, ANC and ambient, six speaker EQ slots, microphone EQ and presets, sidetone and auto-off; THX software effects are not touched"},
 {"pid":"0577","name":"BlackShark V3 Pro (Wireless)","kind":"headset","interface":5,"wireless":true,"source":"wireless dongle; same HID64 protocol as the wired 0576, verified on hardware"},
 {"pid":"0579","name":"BlackShark V3 (Wired)","kind":"headset","interface":5,"source":"user report #15: same vendor collection FF14:0001 as the V3 Pro, protocol not confirmed on hardware yet"},

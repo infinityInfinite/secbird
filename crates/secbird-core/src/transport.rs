@@ -23,6 +23,119 @@ pub trait Transport: Send {
     fn report_id(&self) -> u8 {
         0
     }
+    /// Whether this transport carries Razer Protocol 2.5 in a compact 63-byte feature
+    /// report (e.g. Report ID 7 on the Razer Seiren V3 Mini, 1532:056A).
+    fn is_compact(&self) -> bool {
+        false
+    }
+    /// Optional simulated USB Audio Class (UAC) microphone state. Real USB transports
+    /// return `None` so [`crate::mic`] queries the OS audio endpoint directly.
+    fn sim_mic_uac(&self) -> Option<crate::mic::MicUac> {
+        None
+    }
+    fn sim_set_mic_gain_db(&self, _db: i16) -> Option<Result<i16>> {
+        None
+    }
+    fn sim_set_mic_uac_mute(&self, _muted: bool) -> Option<Result<()>> {
+        None
+    }
+}
+
+/// Payload length (excluding report id) of a compact Protocol 2.5 feature report.
+/// Verified on Razer Seiren V3 Mini (`1532:056A`, interface 2, usage `000C:0001` / `FF07:0001`,
+/// Report ID 7, 64 bytes on the wire).
+pub const COMPACT_LEN: usize = 63;
+/// Maximum argument bytes in a compact 63-byte report: 8-byte header + 53 args + CRC + reserved.
+pub const COMPACT_MAX_ARGS: usize = 53;
+
+/// Checksum for a 63-byte compact Protocol 2.5 report (excluding report id): XOR of bytes
+/// `1..61` (`txid` through the last argument byte). Verified on Razer Seiren V3 Mini
+/// (`1532:056A`) across transaction ids `0x00`, `0x1F`, `0x3F` and `0xFF`.
+pub fn compact_checksum(payload: &[u8; COMPACT_LEN]) -> u8 {
+    payload[1..61].iter().fold(0, |acc, &b| acc ^ b)
+}
+
+/// Compact 63-byte Razer Protocol 2.5 over a numbered HID feature report (`id` + 63 bytes
+/// = 64 bytes total), as used by the Razer Seiren V3 Mini (`1532:056A`, Report ID 7).
+///
+/// Callers keep framing requests as standard 90-byte Protocol 2.5 reports (`buf[0] = 0`,
+/// `buf[1..91] = Report`); this wrapper repacks commands with `size <= 53` into 64 bytes
+/// and unpacks replies back into the 90-byte layout while verifying the XOR checksum.
+pub struct CompactReport<T: Transport> {
+    pub inner: T,
+    pub id: u8,
+}
+
+impl<T: Transport> Transport for CompactReport<T> {
+    fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+        if data.len() < crate::proto::REPORT_LEN + 1 {
+            return Err(Error::InvalidArg("compact report expects a 90-byte Protocol 2.5 frame".into()));
+        }
+        let arg_size = data[6] as usize;
+        if arg_size > COMPACT_MAX_ARGS {
+            return Err(Error::Unsupported(format!(
+                "command argument size {arg_size} exceeds 63-byte report limit ({COMPACT_MAX_ARGS})"
+            )));
+        }
+        let mut payload = [0u8; COMPACT_LEN];
+        payload[..61].copy_from_slice(&data[1..62]);
+        payload[61] = compact_checksum(&payload);
+        payload[62] = 0;
+        let mut raw = [0u8; COMPACT_LEN + 1];
+        raw[0] = self.id;
+        raw[1..].copy_from_slice(&payload);
+        self.inner.send_feature_report(&raw)
+    }
+
+    fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+        let mut raw = [0u8; COMPACT_LEN + 1];
+        raw[0] = self.id;
+        let n = self.inner.get_feature_report(&mut raw)?;
+        if n < COMPACT_LEN + 1 || raw[0] != self.id {
+            return Ok(0);
+        }
+        let mut payload = [0u8; COMPACT_LEN];
+        payload.copy_from_slice(&raw[1..=COMPACT_LEN]);
+        // Verify checksum on completed replies (Success/Failed/NotSupported). Ignore
+        // frames whose checksum doesn't match so unrelated 63-byte HID collections never
+        // pass discovery by accident.
+        if payload[0] >= 2 && compact_checksum(&payload) != payload[61] {
+            return Ok(0);
+        }
+        let mut full = [0u8; crate::proto::REPORT_LEN];
+        full[..61].copy_from_slice(&payload[..61]);
+        full[88] = crate::proto::checksum(&full);
+        buf.fill(0);
+        let out_n = buf.len().min(crate::proto::REPORT_LEN + 1);
+        if out_n > 1 {
+            buf[1..out_n].copy_from_slice(&full[..out_n - 1]);
+        }
+        Ok(out_n)
+    }
+
+    fn read_delay(&self) -> Duration {
+        self.inner.read_delay()
+    }
+
+    fn report_id(&self) -> u8 {
+        self.id
+    }
+
+    fn is_compact(&self) -> bool {
+        true
+    }
+
+    fn sim_mic_uac(&self) -> Option<crate::mic::MicUac> {
+        self.inner.sim_mic_uac()
+    }
+
+    fn sim_set_mic_gain_db(&self, db: i16) -> Option<Result<i16>> {
+        self.inner.sim_set_mic_gain_db(db)
+    }
+
+    fn sim_set_mic_uac_mute(&self, muted: bool) -> Option<Result<()>> {
+        self.inner.sim_set_mic_uac_mute(muted)
+    }
 }
 
 /// A Razer feature report the HID descriptor numbers, as over Bluetooth (see
@@ -209,5 +322,62 @@ mod tests {
         let dev = open(Box::new(bt)).expect("answers under report id 5");
         assert_eq!(dev.report_id(), 5);
         assert_eq!(dev.dpi().unwrap(), (800, 800));
+    }
+
+    #[test]
+    fn compact_report_packs_checksums_and_rejects_oversized_args() {
+        struct Raw64 {
+            last: Mutex<[u8; 64]>,
+            corrupt_crc: bool,
+        }
+        impl Transport for Raw64 {
+            fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+                assert_eq!(data.len(), 64);
+                assert_eq!(data[0], 7);
+                let mut payload = [0u8; COMPACT_LEN];
+                payload.copy_from_slice(&data[1..]);
+                assert_eq!(payload[61], compact_checksum(&payload));
+                // Answer 00:82 (serial) with "SIMMIC01" and hardware checksum at byte 62.
+                let mut reply = [0u8; 64];
+                reply[0] = 7;
+                reply[1] = 2; // success
+                reply[2] = data[2]; // txid
+                reply[6] = data[6]; // size
+                reply[7] = data[7]; // class
+                reply[8] = data[8]; // id
+                reply[9..17].copy_from_slice(b"SIMMIC01");
+                let mut rp = [0u8; COMPACT_LEN];
+                rp.copy_from_slice(&reply[1..]);
+                reply[62] = compact_checksum(&rp) ^ u8::from(self.corrupt_crc);
+                *self.last.lock().unwrap() = reply;
+                Ok(())
+            }
+            fn get_feature_report(&self, buf: &mut [u8]) -> Result<usize> {
+                assert_eq!((buf[0], buf.len()), (7, 64));
+                buf.copy_from_slice(&*self.last.lock().unwrap());
+                Ok(64)
+            }
+            fn read_delay(&self) -> Duration {
+                Duration::ZERO
+            }
+        }
+
+        let compact = CompactReport { inner: Raw64 { last: Mutex::new([0; 64]), corrupt_crc: false }, id: 7 };
+        // Rejects commands larger than 53 argument bytes before touching HID.
+        let big = crate::proto::Report::request(0x1F, crate::commands::BUTTON_IDS.get(), 0x50, &[]);
+        let mut big_buf = [0u8; REPORT_LEN + 1];
+        big_buf[1..].copy_from_slice(&big.0);
+        assert!(compact.send_feature_report(&big_buf).is_err());
+
+        // Valid 00:82 serial reply unpacks cleanly and opens as a Device.
+        let dev = crate::Device::open(
+            Box::new(compact), 0x056A, 2, c"sim:compact".into(), &[0x1F], None,
+        ).expect("compact report 7 answers 00:82");
+        assert_eq!(dev.report_id(), 7);
+        assert_eq!(dev.serial, "SIMMIC01");
+
+        // Corrupted checksum is rejected instead of passing discovery.
+        let bad = CompactReport { inner: Raw64 { last: Mutex::new([0; 64]), corrupt_crc: true }, id: 7 };
+        assert!(crate::Device::open(Box::new(bad), 0x056A, 2, c"sim:bad".into(), &[0x1F], None).is_none());
     }
 }

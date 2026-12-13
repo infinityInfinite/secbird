@@ -56,8 +56,12 @@ SETTINGS (saved to the active profile):
   keys <RRGGBB>             Every key one color (keyboards with per-key lighting)
   sync <RRGGBB>             Same color everywhere (skips devices with lighting control off)
   audio [SETTING [VALUES...]]
-                            Headset hardware: no arguments lists every setting, one
-                            reads it, more set it (e.g. `audio anc 1 3`)
+                            Headset or microphone settings: no arguments lists every setting,
+                            one reads it, more set it (e.g. `audio anc 1 3`, `audio mic-mute 1`)
+  mic                       Microphone status (hardware mute, gain, Windows mute, format)
+  mic mute [on|off]         Show or set onboard hardware mute (HID 08:08)
+  mic gain [DB]             Show or set USB audio gain in dB (e.g. -16 to 15)
+  mic os-mute [on|off]      Show or set Windows audio mute
 
 
 STUDIO (layered lighting drawn on the PC; runs while the tray runs, any device, any effect):
@@ -139,7 +143,7 @@ OPTIONS:
   -d ID    Pick a device by USB product id (0099) or serial, when several are connected
 
 Set SECBIRD_SIM=all (or a list: mouse,wireless,keyboard,old-keyboard,naga,cobra,dock,blackwidow,
-goliathus,firefly,blade,base-station) to add simulated devices (no hardware needed).
+goliathus,firefly,blade,base-station,headset,mic) to add simulated devices (no hardware needed).
 
 Files live in %APPDATA%\\Secretarybird (profiles.json, devices.json).
 ";
@@ -360,19 +364,28 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
             println!("Lighting control: {}", if store.for_device(dev).lighting_off { "off (RGB left untouched)" } else { "on" });
             Ok(())
         }
-        // Headset hardware settings: no arguments lists them, one reads, more set.
+        // Headset and microphone settings: no arguments lists them, one reads, more set.
         "audio" => match rest {
             [] => {
-                if !secbird_core::headset::is_headset(dev.pid) {
-                    return Err(Error::Unsupported(format!("{} has no headset settings", dev.name())));
-                }
-                for &(key, label, _) in secbird_core::headset::SETTINGS {
-                    match dev.audio_read(key) {
-                        Ok(values) => println!("  {key:<12} {}", values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
-                        Err(e) => println!("  {key:<12} {e}  ({label})"),
+                if secbird_core::headset::is_headset(dev.pid) {
+                    for &(key, label, _) in secbird_core::headset::SETTINGS {
+                        match dev.audio_read(key) {
+                            Ok(values) => println!("  {key:<12} {}", values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
+                            Err(e) => println!("  {key:<12} {e}  ({label})"),
+                        }
                     }
+                    Ok(())
+                } else if dev.is_mic() {
+                    for &(key, label, _) in secbird_core::mic::SETTINGS {
+                        match dev.audio_read(key) {
+                            Ok(values) => println!("  {key:<12} {}  ({label})", values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
+                            Err(e) => println!("  {key:<12} {e}  ({label})"),
+                        }
+                    }
+                    Ok(())
+                } else {
+                    Err(Error::Unsupported(format!("{} has no audio settings", dev.name())))
                 }
-                Ok(())
             }
             [name] => {
                 println!("{}", dev.audio_read(name)?.iter().map(i16::to_string).collect::<Vec<_>>().join(" "));
@@ -384,10 +397,12 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                     .map(|v| v.parse().map_err(|_| Error::InvalidArg(format!("'{v}' is not a number"))))
                     .collect::<Result<_, _>>()?;
                 let confirmed = actions::set_audio(dev, &mut store, name, values)?;
-                println!("Set {name}; the headset now reports {}", confirmed.iter().map(i16::to_string).collect::<Vec<_>>().join(" "));
+                let kind = if dev.is_mic() { "microphone" } else { "headset" };
+                println!("Set {name}; the {kind} now reports {}", confirmed.iter().map(i16::to_string).collect::<Vec<_>>().join(" "));
                 Ok(())
             }
         },
+        "mic" => mic_cmd(dev, &mut store, rest),
         "battery" => match dev.battery()? {
             None => {
                 println!("Wired device, no battery.");
@@ -1094,6 +1109,70 @@ fn print_scroll_wheel(w: &secbird_core::ScrollWheel) {
     println!("Smart-Reel    {}", w.smart_reel);
 }
 
+fn mic_cmd(dev: &Device, store: &mut Store, args: &[String]) -> Result<(), Error> {
+    if !dev.is_mic() {
+        return Err(Error::Unsupported(format!("{} is not a microphone", dev.name())));
+    }
+    let parse_on_off = |s: &str| match s {
+        "on" | "1" | "true" => Ok(1i16),
+        "off" | "0" | "false" => Ok(0i16),
+        _ => Err(Error::InvalidArg(format!("'{s}': use on or off"))),
+    };
+    match args.iter().map(String::as_str).collect::<Vec<_>>().as_slice() {
+        [] => {
+            println!("Hardware mute  {}", if dev.mic_mute()? { "on (muted)" } else { "off" });
+            match dev.mic_uac() {
+                Some(uac) => {
+                    println!(
+                        "Gain           {:+} dB ({}%, range {}..{:+} dB)",
+                        uac.gain_db, uac.volume_percent, uac.min_db, uac.max_db
+                    );
+                    println!("Windows mute   {}", if uac.uac_mute { "on (muted)" } else { "off" });
+                    if let (Some(hz), Some(bits), Some(ch)) = (uac.sample_rate, uac.bit_depth, uac.channels) {
+                        println!("Audio format   {hz} Hz, {bits}-bit, {ch} ch");
+                    }
+                }
+                None => println!("USB audio      unavailable"),
+            }
+            Ok(())
+        }
+        ["mute"] => {
+            println!("{}", if dev.mic_mute()? { "on" } else { "off" });
+            Ok(())
+        }
+        ["mute", v] => {
+            let want = parse_on_off(v)?;
+            actions::set_audio(dev, store, "mic-mute", vec![want])?;
+            println!("Hardware mute {}", if want == 1 { "on" } else { "off" });
+            Ok(())
+        }
+        ["os-mute"] => {
+            let uac = dev.mic_uac().ok_or_else(|| Error::Unsupported("no active USB audio endpoint found".into()))?;
+            println!("{}", if uac.uac_mute { "on" } else { "off" });
+            Ok(())
+        }
+        ["os-mute", v] => {
+            let want = parse_on_off(v)?;
+            actions::set_audio(dev, store, "uac-mute", vec![want])?;
+            println!("Windows mute {}", if want == 1 { "on" } else { "off" });
+            Ok(())
+        }
+        ["gain"] => {
+            let uac = dev.mic_uac().ok_or_else(|| Error::Unsupported("no active USB audio endpoint found".into()))?;
+            println!("{:+} dB ({}%)", uac.gain_db, uac.volume_percent);
+            Ok(())
+        }
+        ["gain", v] => {
+            let raw = v.trim_end_matches("dB").trim_end_matches("db");
+            let db: i16 = raw.parse().map_err(|_| Error::InvalidArg(format!("'{v}': enter gain in dB (e.g. -4 or 3)")))?;
+            let confirmed = actions::set_audio(dev, store, "mic-gain", vec![db])?;
+            println!("Gain set to {:+} dB", confirmed[0]);
+            Ok(())
+        }
+        _ => Err(Error::InvalidArg("usage: mic [mute [on|off] | gain [DB] | os-mute [on|off]]".into())),
+    }
+}
+
 fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
     if secbird_core::headset::is_headset(dev.pid) {
         println!("Device    {} ({:04X})", dev.name(), dev.pid);
@@ -1104,6 +1183,32 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
                 Err(e) => println!("  {key:<12} {e}  ({label})"),
             }
         }
+        return Ok(());
+    }
+    if dev.is_mic() {
+        println!("Device    {} ({:04X})", dev.name(), dev.pid);
+        if !dev.serial.is_empty() {
+            println!("Serial    {}", dev.serial);
+        }
+        if let Ok(fw) = dev.firmware_version() {
+            println!("Firmware  v{fw}");
+        }
+        match dev.mic_mute() {
+            Ok(muted) => println!("HW mute   {}", if muted { "on (muted)" } else { "off" }),
+            Err(e) => println!("HW mute   unavailable ({e})"),
+        }
+        if let Some(uac) = dev.mic_uac() {
+            println!(
+                "Gain      {:+} dB ({}%, range {}..{:+} dB)",
+                uac.gain_db, uac.volume_percent, uac.min_db, uac.max_db
+            );
+            println!("OS mute   {}", if uac.uac_mute { "on (muted)" } else { "off" });
+            if let (Some(hz), Some(bits), Some(ch)) = (uac.sample_rate, uac.bit_depth, uac.channels) {
+                println!("Format    {hz} Hz, {bits}-bit, {ch} ch");
+            }
+        }
+        let active = store.for_device(dev).active.clone();
+        println!("Profile   {active}");
         return Ok(());
     }
     let (major, minor) = dev.firmware()?;

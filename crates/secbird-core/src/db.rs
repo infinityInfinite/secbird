@@ -22,6 +22,7 @@ pub enum Kind {
     Mouse,
     Keyboard,
     Headset,
+    Microphone,
     Mousepad,
     Keypad,
     Laptop,
@@ -332,9 +333,19 @@ mod tests {
             }
         }
         let kinds: std::collections::HashSet<_> = db.iter().map(|s| s.kind).collect();
-        for k in [Kind::Mouse, Kind::Keyboard, Kind::Headset, Kind::Mousepad, Kind::Keypad, Kind::Laptop, Kind::Accessory] {
+        for k in [Kind::Mouse, Kind::Keyboard, Kind::Headset, Kind::Microphone, Kind::Mousepad, Kind::Keypad, Kind::Laptop, Kind::Accessory] {
             assert!(kinds.contains(&k), "{k:?} missing");
         }
+    }
+
+    #[test]
+    fn seiren_v3_mini_entry_matches_hardware() {
+        let db = Db::builtin().unwrap();
+        let spec = db.get(0x056A).expect("Razer Seiren V3 Mini entry");
+        assert_eq!(spec.kind, Kind::Microphone);
+        assert_eq!(spec.interface, Some(2));
+        assert_eq!(spec.txid, Some(0x1F));
+        assert!(spec.leds.is_empty());
     }
 
     #[test]

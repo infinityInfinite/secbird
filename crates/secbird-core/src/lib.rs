@@ -25,6 +25,7 @@ pub mod headset;
 pub mod laptop;
 pub mod log;
 pub mod macros;
+pub mod mic;
 pub mod net;
 pub mod profile;
 pub mod proto;
