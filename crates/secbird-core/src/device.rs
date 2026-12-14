@@ -57,6 +57,9 @@ pub const TXID_CANDIDATES: [u8; 4] = [0x1F, 0x3F, 0xFF, 0x9F];
 pub struct Device {
     transport: Box<dyn Transport>,
     pub pid: u16,
+    /// The product this unit really is. Differs from `pid` when a dongle serves several
+    /// paired devices: the dongle's USB id is the keyboard's, a mouse behind it keeps its own.
+    pub model: u16,
     /// Serial number read during discovery; empty if the device reports none.
     pub serial: String,
     pub interface: i32,
@@ -251,14 +254,19 @@ impl Device {
         self.transact(command.get(), size, args)
     }
 
+    /// Keyboards answer the DPI query with zeros; a mouse reports its sensitivity.
+    fn looks_like_mouse(&self) -> bool {
+        self.get(cmd::DPI, cmd::DPI_SIZE, &[0]).is_ok_and(|r| r.args().get(1..3).is_some_and(|x| x != [0, 0]))
+    }
+
     /// Stable identity of this physical device: `PID:SERIAL`, or just `PID` when the
     /// device has no usable serial. Profiles are stored under this key, so two
     /// identical mice keep separate settings.
     pub fn key(&self) -> String {
         if self.serial.is_empty() {
-            format!("{:04X}", self.pid)
+            format!("{:04X}", self.model)
         } else {
-            format!("{:04X}:{}", self.pid, self.serial)
+            format!("{:04X}:{}", self.model, self.serial)
         }
     }
 }
@@ -294,14 +302,25 @@ const DOCK_PRO_MICE: [u16; 11] =
 
 /// The one connected mouse in a paired-mice reply. `None` if there is none, or more than one.
 fn connected_mouse_pid(args: &[u8]) -> Option<u16> {
-    let count = *args.first()? as usize;
-    let entries = args.get(1..1 + count * 3)?;
-    let mut connected = entries.as_chunks::<3>().0.iter().filter_map(|e| {
-        let pid = u16::from_be_bytes([e[1], e[2]]);
-        (e[0] == 1 && pid != 0 && pid != 0xFFFF).then_some(pid)
-    });
+    let mut connected = connected_pids(args).into_iter();
     let pid = connected.next()?;
     connected.next().is_none().then_some(pid)
+}
+
+/// Product ids flagged connected in a paired-devices reply (`00:BF`): a count, then
+/// `[connected, pid_hi, pid_lo]` per entry.
+fn connected_pids(args: &[u8]) -> Vec<u16> {
+    let Some(&count) = args.first() else { return Vec::new() };
+    let Some(entries) = args.get(1..1 + count as usize * 3) else { return Vec::new() };
+    entries
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|e| {
+            let pid = u16::from_be_bytes([e[1], e[2]]);
+            (e[0] == 1 && pid != 0 && pid != 0xFFFF).then_some(pid)
+        })
+        .collect()
 }
 
 /// `exact`: only accept a reply carrying our txid. A dock forwards the docked mouse's
@@ -435,10 +454,42 @@ fn discover_hid(api: &HidApi, db: &Db) -> Vec<Device> {
                     }
                 }
             }
+            add_paired_units(api, db, &mut units);
             Some(units)
         })
         .flatten()
         .collect()
+}
+
+/// A dongle with two connected devices answers for each on its own txid, e.g. a
+/// keyboard and a mouse sharing a Multi-Dongle. Find the other units and give each its
+/// real product, so a mouse isn't shown as the keyboard whose USB id the dongle carries.
+pub(crate) fn add_paired_units(api: &HidApi, db: &Db, units: &mut Vec<Device>) {
+    let first = &units[0];
+    let Ok(reply) = first.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return };
+    let paired = connected_pids(reply.args());
+    if paired.len() < 2 {
+        return;
+    }
+    let (path, pid, interface, txid) = (first.path.clone(), first.pid, first.interface, first.txid);
+    for t in TXID_CANDIDATES.into_iter().filter(|&t| t != txid) {
+        let Some(dev) = open_interface(api, &path, pid, interface, &[t], db.spec(pid)) else { continue };
+        let exact = dev.transact_as(t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[]).is_ok();
+        if exact && !dev.serial.is_empty() && units.iter().all(|u| u.serial != dev.serial) {
+            units.push(dev);
+        }
+    }
+    if units.len() < 2 {
+        return;
+    }
+    let mice: Vec<u16> =
+        paired.into_iter().filter(|&p| p != pid && db.get(p).is_some_and(|s| s.kind == Kind::Mouse)).collect();
+    if let [mouse] = mice[..] {
+        for dev in units.iter_mut().filter(|d| d.looks_like_mouse()) {
+            dev.model = mouse;
+            dev.spec = db.spec(mouse);
+        }
+    }
 }
 
 fn probe(api: &HidApi, c: &Candidate, txids: &[u8], spec: Option<DeviceSpec>) -> Option<Device> {
@@ -484,7 +535,7 @@ impl Device {
         if crate::headset::is_headset(pid) {
             // Headsets have no Protocol 2.5 serial; a battery read proves it answers, and
             // gives the device its key along the way.
-            let dev = Device { transport, pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None) };
+            let dev = Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None) };
             dev.headset_query(crate::headset::BATTERY).ok()?;
             return Some(dev);
         }
@@ -492,7 +543,7 @@ impl Device {
             transact(transport.as_ref(), t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[], READ_RETRIES, false, &[]).ok().map(|r| (t, r))
         })?;
         let serial = parse_serial(reply.args());
-        Some(Device { transport, pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None) })
+        Some(Device { transport, pid, model: pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None) })
     }
 }
 
@@ -518,6 +569,14 @@ mod tests {
         ] {
             assert_eq!(connected_mouse_pid(args), None, "{args:?}");
         }
+    }
+
+    #[test]
+    fn multi_dongle_lists_every_connected_device() {
+        // Viper V3 Pro and DeathStalker V2 Pro both connected to one Multi-Dongle.
+        assert_eq!(connected_pids(&[2, 1, 0, 0xC1, 1, 2, 0x90]), vec![0x00C1, 0x0290]);
+        assert_eq!(connected_pids(&[2, 0, 0, 0xC1, 1, 2, 0x90]), vec![0x0290]);
+        assert!(connected_pids(&[]).is_empty());
     }
 
     #[test]

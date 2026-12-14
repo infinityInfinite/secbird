@@ -197,7 +197,9 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
         // One full probe per product, from the first interface that answers.
         if let Some(dev) = dev {
             if !devices.iter().any(|d: &DeviceReport| d.pid == format!("{pid:04X}")) {
-                devices.push(probe(&dev, false));
+                let mut units = vec![dev];
+                crate::device::add_paired_units(api, db, &mut units);
+                devices.extend(units.iter().map(|u| probe(u, false)));
             }
         }
     }
