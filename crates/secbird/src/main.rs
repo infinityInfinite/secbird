@@ -254,7 +254,11 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
         for d in &devices {
             let known = if d.spec.is_some() { "" } else { "  (not in database)" };
             let serial = if d.serial.is_empty() { String::new() } else { format!(", serial {}", d.serial) };
-            println!("{:04X}  {}  [interface {}, txid {:02X}{serial}]{known}", d.pid, d.name(), d.interface, d.txid);
+            if d.pid == secbird_core::blackshark::PID {
+                println!("{:04X}  {}  [wireless receiver, interface {}]{known}", d.pid, d.name(), d.interface);
+            } else {
+                println!("{:04X}  {}  [interface {}, txid {:02X}{serial}]{known}", d.pid, d.name(), d.interface, d.txid);
+            }
         }
         for pid in secbird_core::device::unanswered(&api, &devices).into_iter().filter(|p| selects(*p, "", "")) {
             match db.get(pid) {
@@ -388,6 +392,7 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                 Ok(())
             }
         },
+        "battery" if dev.pid == secbird_core::blackshark::PID => print_blackshark_status(dev),
         "battery" => match dev.battery()? {
             None => {
                 println!("Wired device, no battery.");
@@ -1094,7 +1099,21 @@ fn print_scroll_wheel(w: &secbird_core::ScrollWheel) {
     println!("Smart-Reel    {}", w.smart_reel);
 }
 
+fn print_blackshark_status(dev: &Device) -> Result<(), Error> {
+    let status = dev.blackshark_status()?;
+    println!("Wireless  {}", if status.connected { "Connected" } else { "Headset disconnected" });
+    match status.battery {
+        Some(percent) => println!("Battery   {percent}%"),
+        None => println!("Battery   Unavailable"),
+    }
+    Ok(())
+}
+
 fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
+    if dev.pid == secbird_core::blackshark::PID {
+        println!("Device    {} ({:04X})", dev.name(), dev.pid);
+        return print_blackshark_status(dev);
+    }
     if secbird_core::headset::is_headset(dev.pid) {
         println!("Device    {} ({:04X})", dev.name(), dev.pid);
         println!("Battery   {}%{}", dev.battery()?.unwrap_or(0), if dev.charging()? { " (charging)" } else { "" });

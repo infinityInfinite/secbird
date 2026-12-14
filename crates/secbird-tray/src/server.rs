@@ -830,6 +830,14 @@ fn device_json(dev: &Device) -> Value {
     // Headset settings are read once and then served from memory; anything else here
     // already costs a single round trip at most.
     let (audio, audio_errors) = dev.audio_cached();
+    let (battery, wireless_status) = if dev.pid == secbird_core::blackshark::PID {
+        match dev.blackshark_status() {
+            Ok(status) => (status.battery, Some(if status.connected { "connected" } else { "disconnected" })),
+            Err(_) => (None, Some("unknown")),
+        }
+    } else {
+        (dev.battery().ok().flatten(), None)
+    };
     let spec = dev.spec.as_ref();
     let (profile_names, active) = Engine::profiles(dev);
     let all = Store::load(&config_dir().join("profiles.json")).ok().map(|mut s| s.for_device(dev).clone());
@@ -881,7 +889,8 @@ fn device_json(dev: &Device) -> Value {
             .then(|| dev.polling_rate().ok())
             .flatten()
             .map(|hz| json!({ "hz": hz, "options": polling_options })),
-        "battery": dev.battery().ok().flatten(),
+        "battery": battery,
+        "wireless_status": wireless_status,
         "stages": spec
             .is_none_or(|s| s.dpi.is_some())
             .then(|| dev.dpi_stages().ok())

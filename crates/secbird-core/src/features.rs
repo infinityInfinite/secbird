@@ -368,6 +368,9 @@ impl Device {
 
     /// Battery percentage, or `None` for wired-only devices.
     pub fn battery(&self) -> Result<Option<u8>> {
+        if self.pid == crate::blackshark::PID {
+            return self.blackshark_status().map(|status| status.battery);
+        }
         if crate::headset::is_headset(self.pid) {
             return self.headset_query(crate::headset::BATTERY).map(Some);
         }

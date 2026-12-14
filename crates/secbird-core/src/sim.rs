@@ -880,6 +880,9 @@ pub fn from_env() -> Vec<Device> {
 
 /// One [`PRESETS`] device, opened as discovery would open the hardware.
 pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
+    if name == "blackshark-v2-pro" {
+        return open_blackshark(db, true);
+    }
     if name == "headset" {
         let path = CString::new("sim:headset").expect("no NUL");
         let pid = crate::headset::PID;
@@ -894,11 +897,42 @@ pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
 }
 
 /// Every preset `SECBIRD_SIM=all` loads.
-pub const PRESETS: [&str; 24] = [
+pub const PRESETS: [&str; 25] = [
     "mouse", "wireless", "keyboard", "old-keyboard", "naga", "cobra", "dock", "dock-v2", "hyperpolling", "blackwidow",
     "goliathus", "firefly", "blade", "base-station", "naga-v2-pro", "huntsman", "blackwidow-v4", "deathstalker-tkl",
-    "mini", "tartarus-pro", "tartarus-v2", "ornata", "blade-16", "headset",
+    "mini", "tartarus-pro", "tartarus-v2", "ornata", "blade-16", "headset", "blackshark-v2-pro",
 ];
+
+fn open_blackshark(db: &crate::db::Db, connected: bool) -> Option<Device> {
+    let pid = crate::blackshark::PID;
+    Device::open(Box::new(BlackSharkSim { connected }), pid, crate::blackshark::INTERFACE,
+        c"sim:blackshark-v2-pro".into(), &[], db.get(pid).cloned())
+}
+
+struct BlackSharkSim {
+    connected: bool,
+}
+
+impl Transport for BlackSharkSim {
+    fn send_feature_report(&self, data: &[u8]) -> Result<()> {
+        // The hardware-verified GET is the only command this receiver accepts here.
+        let query = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 5];
+        assert_eq!(data.len(), 64);
+        assert!(data.starts_with(&query) && data[query.len()..].iter().all(|&b| b == 0));
+        Ok(())
+    }
+
+    fn get_feature_report(&self, data: &mut [u8]) -> Result<usize> {
+        assert_eq!((data.len(), data[0]), (64, 0xFF));
+        // The offline reply retains the old payload. The status header is the only difference.
+        let mut reply = [0xFF, 0x0F, 5, 0xFE, 0x12, 4, 0x1F, 8, 5, 3, 5, 1, 0x0F, 0x18, 80];
+        if !self.connected {
+            reply[1..3].copy_from_slice(&[1, 0]);
+        }
+        data[..reply.len()].copy_from_slice(&reply);
+        Ok(data.len())
+    }
+}
 
 /// A simulated device by name. The later ones copy devices users reported, under their real
 /// product ids, so the editor treats them exactly as it treats the hardware.
@@ -1226,6 +1260,29 @@ mod tests {
 
     fn open(sim: &Sim, pid: u16) -> Device {
         sim.open(pid, Sim::spec_for(pid)).expect("simulator answers")
+    }
+
+    #[test]
+    fn blackshark_v2_pro_stays_visible_when_the_headset_is_off() {
+        let db = crate::db::Db::builtin().unwrap();
+        let connected = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert_eq!(connected.name(), "BlackShark V2 Pro (2020)");
+        assert_eq!(connected.blackshark_status().unwrap(), crate::blackshark::Status {
+            connected: true, battery: Some(80),
+        });
+        assert_eq!(connected.battery().unwrap(), Some(80));
+
+        let off = open_blackshark(&db, false).unwrap();
+        assert_eq!(off.blackshark_status().unwrap(), crate::blackshark::Status {
+            connected: false, battery: None,
+        });
+        assert_eq!(off.battery().unwrap(), None);
+        assert!(off.audio_read("mic-mute").is_err());
+        assert!(off.transact_as(0xFF, crate::commands::SERIAL.get(), 0, &[]).is_err());
+        let report = crate::report::probe(&off, true);
+        assert_eq!(report.probes.len(), 1);
+        assert_eq!(report.probes[0].status, "disconnected");
+        assert!(report.probes[0].reply.is_empty());
     }
 
     #[test]
@@ -1606,7 +1663,7 @@ mod tests {
     fn every_preset_opens_with_its_real_spec() {
         let db = crate::db::Db::builtin().unwrap();
         // The headset speaks its own protocol: its own test above.
-        for name in PRESETS.into_iter().filter(|&n| n != "headset") {
+        for name in PRESETS.into_iter().filter(|&n| !matches!(n, "headset" | "blackshark-v2-pro")) {
             let (sim, pid) = preset(name).unwrap();
             let spec = Sim::spec_for(pid).or_else(|| db.get(pid).cloned());
             assert!(spec.is_some(), "{name}: no spec");
