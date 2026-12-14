@@ -3762,7 +3762,7 @@ function renderSettings() {
       toast(error.message, true); select.value = languagePreference; select.disabled = false;
     }
   } });
-  [['auto', uiText('System language')], ['en', 'English'], ['zh-CN', '简体中文']].forEach(([value, text]) =>
+  [['auto', uiText('System language')], ['en', 'English'], ['de', 'Deutsch'], ['zh-CN', '简体中文']].forEach(([value, text]) =>
     languageSelect.append(el('option', { value, textContent: text, selected: value === languagePreference })));
   const editor = group(uiText('Editor'),
     row(uiText('Language'), uiText('Choose the editor language. Changing it reloads this page.'), languageSelect),

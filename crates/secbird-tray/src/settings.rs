@@ -61,7 +61,7 @@ pub struct TraySettings {
     pub editor_language: Option<String>,
 }
 
-pub const EDITOR_LANGUAGES: [&str; 3] = ["auto", "en", "zh-CN"];
+pub const EDITOR_LANGUAGES: [&str; 4] = ["auto", "en", "de", "zh-CN"];
 
 /// Choices for [`TraySettings::away_lights`], with the percent of the saved brightness.
 pub const AWAY_LIGHTS: [(&str, u8); 2] = [("dim", 25), ("off", 0)];
@@ -167,7 +167,7 @@ mod tests {
     fn editor_language_survives_serialization_and_accepts_old_settings() {
         let old: TraySettings = serde_json::from_str(r#"{"updates_off":true}"#).unwrap();
         assert_eq!(old.editor_language(), "auto");
-        for language in ["auto", "en", "zh-CN"] {
+        for language in ["auto", "en", "de", "zh-CN"] {
             let settings = TraySettings { editor_language: Some(language.into()), ..Default::default() };
             let saved = serde_json::to_string(&settings).unwrap();
             let restored: TraySettings = serde_json::from_str(&saved).unwrap();
