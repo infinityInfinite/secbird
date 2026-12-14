@@ -12,6 +12,10 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A Multi-Dongle with two connected devices (a Viper V3 Pro and a DeathStalker V2 Pro) now shows
+  both. Each device answers on its own transaction id; before, only the first answer was kept and
+  the mouse appeared as the keyboard. The mouse keeps its own product id, so its profiles are the
+  same on its own dongle. Tested on real hardware with that pair; no simulator test yet.
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).
