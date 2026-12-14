@@ -557,7 +557,7 @@ pub fn unanswered(api: &HidApi, found: &[Device]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{connected_mouse_pid, parse_serial};
+    use super::{connected_mouse_pid, connected_pids, parse_serial};
 
     #[test]
     fn paired_mice_reply_needs_exactly_one_connected_mouse() {
