@@ -572,7 +572,7 @@ impl Device {
 /// Razer products that are plugged in but didn't answer Protocol 2.5 (e.g. Kraken
 /// headsets), so the user sees them instead of wondering where they went.
 pub fn unanswered(api: &HidApi, found: &[Device]) -> Vec<u16> {
-    let mut pids: Vec<u16> = candidates(api).iter().map(|c| c.pid).filter(|p| !found.iter().any(|d| d.pid == *p)).collect();
+    let mut pids: Vec<u16> = candidates(api).iter().map(|c| c.pid).filter(|p| !found.iter().any(|d| d.pid == *p || d.model == *p)).collect();
     pids.dedup();
     pids
 }
