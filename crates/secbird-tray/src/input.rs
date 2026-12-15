@@ -1,6 +1,7 @@
-//! Raw Input on the tray window, for the two things that listen to it: the Reactive and
-//! Ripple effects (key presses and clicks, while a scene uses them) and the watch for a
-//! wireless device that is asleep (its first input says it woke). Windows keeps one
+//! Raw Input on the tray window, for the three things that listen to it: the Reactive and
+//! Ripple effects (key presses and clicks, while a scene uses them), the watch for a
+//! wireless device that is asleep (its first input says it woke) and the watch for the first
+//! key of a wireless keyboard after a pause (it may have slept and woken with its own colors). Windows keeps one
 //! registration per kind of input for the whole program, so this module is the only one that
 //! asks for it: registered while either of the two needs it, dropped when neither does.
 //! Only Razer devices count, and nothing but "which device" and, for the effects, "which key
@@ -30,6 +31,9 @@ pub struct Input {
     studio: bool,
     /// The tray watches for input from a device that is asleep: from keyboards, from mice.
     watch: (bool, bool),
+    /// The tray watches the keyboards for the first key after a pause: a wireless keyboard
+    /// that slept comes back with its own profile, not the app's.
+    idle: bool,
     /// What is registered with Windows right now: keyboards, mice.
     on: (bool, bool),
     /// Raw Input device handle -> Razer product id (None for other makers).
@@ -63,6 +67,12 @@ impl Input {
         self.register(hwnd);
     }
 
+    /// Watch keyboards for the first key after a pause, or stop. Only who sent it is read.
+    pub fn watch_idle(&mut self, hwnd: HWND, on: bool) {
+        self.idle = on;
+        self.register(hwnd);
+    }
+
     /// Whether a watch that was asked for is on.
     pub fn watching(&self) -> bool {
         (self.watch.0 && self.on.0) || (self.watch.1 && self.on.1)
@@ -72,7 +82,7 @@ impl Input {
     /// for a kind whose need changed: one of them stopping never drops what the other uses.
     /// A change Windows refused (to register, or to stop) is asked for again on the next call.
     fn register(&mut self, hwnd: HWND) {
-        let (keys, mice) = needed(self.studio, self.watch);
+        let (keys, mice) = needed(self.studio, self.watch, self.idle);
         for (usage, on, want) in [(KEYBOARD, &mut self.on.0, keys), (MOUSE, &mut self.on.1, mice)] {
             if *on == want {
                 continue;
@@ -93,7 +103,7 @@ impl Input {
     /// A `WM_INPUT`: `None` unless a Razer device sent it.
     pub fn read(&mut self, lparam: LPARAM) -> Option<Seen> {
         if !self.studio {
-            // Only the watch listens: who sent it is all that is read, never the input itself.
+            // Only the watches listen: who sent it is all that is read, never the input itself.
             let header = unsafe { read_header(lparam)? };
             return self.pid(header.hDevice).map(|pid| Seen { pid, press: None });
         }
@@ -129,9 +139,10 @@ impl Input {
     }
 }
 
-/// What to register for: the Studio takes keys and clicks, the watch the kinds it named.
-fn needed(studio: bool, watch: (bool, bool)) -> (bool, bool) {
-    (studio || watch.0, studio || watch.1)
+/// What to register for: the Studio takes keys and clicks, the watch the kinds it named,
+/// the idle watch keyboards.
+fn needed(studio: bool, watch: (bool, bool), idle: bool) -> (bool, bool) {
+    (studio || watch.0 || idle, studio || watch.1)
 }
 
 /// The header of a raw input alone: which device sent it, and nothing of what it sent.
@@ -274,14 +285,16 @@ mod tests {
     #[test]
     fn the_studio_and_the_watch_need_one_registration() {
         // (keyboards, mice). The Studio takes both; the watch only the kind that is asleep.
-        assert_eq!(needed(false, (false, false)), (false, false));
-        assert_eq!(needed(true, (false, false)), (true, true));
-        assert_eq!(needed(false, (true, false)), (true, false));
-        assert_eq!(needed(false, (false, true)), (false, true));
+        assert_eq!(needed(false, (false, false), false), (false, false));
+        assert_eq!(needed(true, (false, false), false), (true, true));
+        assert_eq!(needed(false, (true, false), false), (true, false));
+        assert_eq!(needed(false, (false, true), false), (false, true));
         // Both at once, then either one stopping: the other keeps what it uses.
-        assert_eq!(needed(true, (true, false)), (true, true));
-        assert_eq!(needed(false, (true, false)), (true, false));
-        assert_eq!(needed(true, (false, false)), (true, true));
+        assert_eq!(needed(true, (true, false), false), (true, true));
+        assert_eq!(needed(false, (true, false), false), (true, false));
+        assert_eq!(needed(true, (false, false), false), (true, true));
+        // The idle watch asks for keyboards only.
+        assert_eq!(needed(false, (false, false), true), (true, false));
     }
 
     /// The same against Windows itself: what stays registered when one of the two stops.

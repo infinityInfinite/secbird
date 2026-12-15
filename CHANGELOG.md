@@ -12,6 +12,10 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A wireless keyboard that went to sleep and wakes shows its own on-board colors until the window
+  in front changes. The first key after a pause of 30 seconds now sends the profile that applies
+  to the window in front (a game's, else the default one). Only which device sent the input is
+  read, never the key.
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).
