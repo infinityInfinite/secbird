@@ -212,8 +212,19 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
 pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
     if dev.pid == crate::blackshark::PID {
         let (status, reply) = match dev.blackshark_status() {
-            Ok(status) if status.connected => ("connected".to_string(),
-                status.battery.map_or("battery unavailable".into(), |percent| format!("{percent}% battery"))),
+            Ok(status) if status.connected => {
+                let mut reply = status.battery.map(|percent| format!("{percent}% battery")).unwrap_or_default();
+                if let Some(charge) = status.charge {
+                    if !reply.is_empty() {
+                        reply.push_str(", ");
+                    }
+                    reply.push_str(charge.as_str());
+                }
+                if reply.is_empty() {
+                    reply.push_str("battery unavailable");
+                }
+                ("connected".to_string(), reply)
+            }
             Ok(_) => ("disconnected".to_string(), String::new()),
             Err(error) => (error.to_string(), String::new()),
         };

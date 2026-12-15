@@ -19,6 +19,24 @@ const STALE: [u8; 9] = [0xFF, 0x01, 0x00, 0xFE, 0x12, 0x04, 0x1F, 0x08, 0x05];
 pub struct Status {
     pub connected: bool,
     pub battery: Option<u8>,
+    pub charge: Option<ChargeState>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ChargeState {
+    Discharging,
+    Charging,
+    Full,
+}
+
+impl ChargeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Discharging => "discharging",
+            Self::Charging => "charging",
+            Self::Full => "fully charged",
+        }
+    }
 }
 
 pub(crate) fn read(transport: &dyn Transport) -> Result<Status> {
@@ -39,13 +57,19 @@ pub(crate) fn read(transport: &dyn Transport) -> Result<Status> {
         // https://github.com/HeyOkay/HaloBattery/blob/main/providers/blackshark2020.py
         if reply.starts_with(&FRESH) {
             let connected = reply[12..14] != [0, 0];
-            let battery = (connected && reply[11] != 0x09 && reply[14] <= 100).then_some(reply[14]);
-            return Ok(Status { connected, battery });
+            let charge = match (connected, reply[11]) {
+                (true, 0x01..=0x03) => Some(ChargeState::Discharging),
+                (true, 0x06) => Some(ChargeState::Full),
+                (true, 0x09) => Some(ChargeState::Charging),
+                _ => None,
+            };
+            let battery = (connected && charge != Some(ChargeState::Charging) && reply[14] <= 100).then_some(reply[14]);
+            return Ok(Status { connected, battery, charge });
         }
         stale = reply.starts_with(&STALE);
     }
     if stale {
-        return Ok(Status { connected: false, battery: None });
+        return Ok(Status { connected: false, battery: None, charge: None });
     }
     Err(Error::System("no valid BlackShark battery status reply".into()))
 }

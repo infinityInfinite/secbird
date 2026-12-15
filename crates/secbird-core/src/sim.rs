@@ -881,7 +881,7 @@ pub fn from_env() -> Vec<Device> {
 /// One [`PRESETS`] device, opened as discovery would open the hardware.
 pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
     if name == "blackshark-v2-pro" {
-        return open_blackshark(db, true);
+        return open_blackshark(db, Some((0x01, 80)));
     }
     if name == "headset" {
         let path = CString::new("sim:headset").expect("no NUL");
@@ -903,14 +903,14 @@ pub const PRESETS: [&str; 25] = [
     "mini", "tartarus-pro", "tartarus-v2", "ornata", "blade-16", "headset", "blackshark-v2-pro",
 ];
 
-fn open_blackshark(db: &crate::db::Db, connected: bool) -> Option<Device> {
+fn open_blackshark(db: &crate::db::Db, power: Option<(u8, u8)>) -> Option<Device> {
     let pid = crate::blackshark::PID;
-    Device::open(Box::new(BlackSharkSim { connected }), pid, crate::blackshark::INTERFACE,
+    Device::open(Box::new(BlackSharkSim { power }), pid, crate::blackshark::INTERFACE,
         c"sim:blackshark-v2-pro".into(), &[], db.get(pid).cloned())
 }
 
 struct BlackSharkSim {
-    connected: bool,
+    power: Option<(u8, u8)>,
 }
 
 impl Transport for BlackSharkSim {
@@ -925,8 +925,11 @@ impl Transport for BlackSharkSim {
     fn get_feature_report(&self, data: &mut [u8]) -> Result<usize> {
         assert_eq!((data.len(), data[0]), (64, 0xFF));
         // The offline reply retains the old payload. The status header is the only difference.
-        let mut reply = [0xFF, 0x0F, 5, 0xFE, 0x12, 4, 0x1F, 8, 5, 3, 5, 1, 0x0F, 0x18, 80];
-        if !self.connected {
+        let mut reply = [0xFF, 0x0F, 5, 0xFE, 0x12, 4, 0x1F, 8, 5, 3, 5, 0x09, 0x0F, 0x18, 80];
+        if let Some((state, level)) = self.power {
+            reply[11] = state;
+            reply[14] = level;
+        } else {
             reply[1..3].copy_from_slice(&[1, 0]);
         }
         data[..reply.len()].copy_from_slice(&reply);
@@ -1268,13 +1271,13 @@ mod tests {
         let connected = open_preset("blackshark-v2-pro", &db).unwrap();
         assert_eq!(connected.name(), "BlackShark V2 Pro (2020)");
         assert_eq!(connected.blackshark_status().unwrap(), crate::blackshark::Status {
-            connected: true, battery: Some(80),
+            connected: true, battery: Some(80), charge: Some(crate::blackshark::ChargeState::Discharging),
         });
         assert_eq!(connected.battery().unwrap(), Some(80));
 
-        let off = open_blackshark(&db, false).unwrap();
+        let off = open_blackshark(&db, None).unwrap();
         assert_eq!(off.blackshark_status().unwrap(), crate::blackshark::Status {
-            connected: false, battery: None,
+            connected: false, battery: None, charge: None,
         });
         assert_eq!(off.battery().unwrap(), None);
         assert!(off.audio_read("mic-mute").is_err());
@@ -1283,6 +1286,30 @@ mod tests {
         assert_eq!(report.probes.len(), 1);
         assert_eq!(report.probes[0].status, "disconnected");
         assert!(report.probes[0].reply.is_empty());
+    }
+
+    #[test]
+    fn blackshark_v2_pro_distinguishes_charge_states() {
+        use crate::blackshark::ChargeState;
+        let db = crate::db::Db::builtin().unwrap();
+        let charging = open_blackshark(&db, Some((0x09, 80))).unwrap();
+        assert!(charging.charging().unwrap());
+        let report = crate::report::probe(&charging, true);
+        assert_eq!(report.probes.len(), 1);
+        assert_eq!(report.probes[0].reply, "charging");
+        assert_eq!(charging.battery().unwrap(), None);
+
+        let full = open_blackshark(&db, Some((0x06, 100))).unwrap();
+        let status = full.blackshark_status().unwrap();
+        assert_eq!(status.charge, Some(ChargeState::Full));
+        assert_eq!(status.battery, Some(100));
+        assert!(!full.charging().unwrap());
+
+        let unknown = open_blackshark(&db, Some((0xFF, 80))).unwrap();
+        let status = unknown.blackshark_status().unwrap();
+        assert_eq!(status.charge, None);
+        assert_eq!(status.battery, Some(80));
+        assert!(unknown.charging().is_err());
     }
 
     #[test]

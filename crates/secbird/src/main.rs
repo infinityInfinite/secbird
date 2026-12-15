@@ -1104,7 +1104,11 @@ fn print_blackshark_status(dev: &Device) -> Result<(), Error> {
     println!("Wireless  {}", if status.connected { "Connected" } else { "Headset disconnected" });
     match status.battery {
         Some(percent) => println!("Battery   {percent}%"),
-        None => println!("Battery   Unavailable"),
+        None if status.charge != Some(secbird_core::blackshark::ChargeState::Charging) => println!("Battery   Unavailable"),
+        None => {}
+    }
+    if let Some(charge) = status.charge {
+        println!("Charge    {}", charge.as_str());
     }
     Ok(())
 }

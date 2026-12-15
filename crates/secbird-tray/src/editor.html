@@ -1059,10 +1059,18 @@ function wirelessStatus(device) {
   }
 }
 
+function chargeStatus(device) {
+  switch (device.charge_status) {
+    case 'charging': return uiText('Charging');
+    case 'fully charged': return uiText('Fully charged');
+    default: return '';
+  }
+}
+
 function renderDevbar() {
   $('name').textContent = devLabel(dev);
   $('meta').textContent = [KINDS[dev.kind] || uiText('Device'), dev.battery != null && dev.battery + uiText('% battery'),
-    wirelessStatus(dev), !dev.known && uiText('not in the device database')].filter(Boolean).join(' · ');
+    chargeStatus(dev), wirelessStatus(dev), !dev.known && uiText('not in the device database')].filter(Boolean).join(' · ');
   paintPreview();
   renderProfiles();
   $('compareBtn').ariaPressed = view === 'compare';
@@ -1972,7 +1980,8 @@ function lightingControlEditor(box) {
 
 function deviceEditor(box) {
   const facts = el('dl', { className: 'facts' });
-  [[uiText('Kind'), KINDS[dev.kind] || uiText('Device')], [uiText('Firmware'), dev.firmware], [uiText('Serial'), dev.serial], [uiText('Battery'), dev.battery != null && dev.battery + '%'],
+  const battery = [dev.battery != null && dev.battery + '%', chargeStatus(dev)].filter(Boolean).join(' · ');
+  [[uiText('Kind'), KINDS[dev.kind] || uiText('Device')], [uiText('Firmware'), dev.firmware], [uiText('Serial'), dev.serial], [uiText('Battery'), battery],
    [uiText('Wireless connection'), wirelessStatus(dev)], [uiText('Product id'), dev.pid],
    [uiText('Device list'), dev.known ? uiText('Known model') : uiText('Not in the device database yet')]]
     .filter(([, v]) => v).forEach(([k, v]) => facts.append(el('dt', { textContent: k }), el('dd', { className: 'num', textContent: v })));
@@ -3931,6 +3940,8 @@ function renderOverview() {
     const stats = [d.dpi && ['DPI', d.dpi.x], d.polling && [uiText('Polling'), hz(d.polling.hz)], perKey && [uiText('Lighting'), uiText('Per-key')]].filter(Boolean);
     const wireless = wirelessStatus(d);
     if (wireless) stats.push([uiText('Wireless connection'), wireless, 'quiet']);
+    const charge = chargeStatus(d);
+    if (charge) stats.push([uiText('Battery'), charge, 'quiet']);
     if (!stats.length) stats.push([uiText('Lighting'), d.lighting_control ? plural(d.leds.length, 'zone') : (d.leds.length || d.matrix ? uiText('Not controlled') : uiText('None')), 'quiet']);
     const foot = el('div', { className: 'dfoot' },
       el('div', { className: 'dstats num' }, ...stats.map(([label, value, quiet]) => el('div', {}, el('small', { textContent: label }), el('b', { className: quiet || '', textContent: value })))),

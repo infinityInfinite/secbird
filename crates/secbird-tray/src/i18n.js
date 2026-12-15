@@ -97,6 +97,7 @@
     'Kind': '类型', 'Firmware': '固件', 'Serial': '序列号', 'Battery': '电量',
     'Wireless connection': '无线连接', 'Headset connected': '耳机已连接',
     'Headset disconnected': '耳机未连接', 'Headset status unavailable': '无法获取耳机状态',
+    'Charging': '充电中', 'Fully charged': '已充满',
     'Product id': '产品 ID', 'Device list': '设备数据库', 'Known model': '已收录型号',
     'Not in the device database yet': '设备数据库尚未收录',
     'Asks apps.razer.com, the page Synapse uses, and links to Razer’s updater. Nothing is installed from here.': '查询雷云使用的 apps.razer.com 页面，提供雷蛇更新程序的链接；不会在此安装任何内容。',

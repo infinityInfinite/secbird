@@ -382,6 +382,11 @@ impl Device {
     }
 
     pub fn charging(&self) -> Result<bool> {
+        if self.pid == crate::blackshark::PID {
+            return self.blackshark_status()?.charge
+                .map(|charge| charge == crate::blackshark::ChargeState::Charging)
+                .ok_or_else(|| Error::Unsupported("headset charging status unavailable".into()));
+        }
         if crate::headset::is_headset(self.pid) {
             return self.headset_query(crate::headset::CHARGING).map(|n| n != 0);
         }
