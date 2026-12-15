@@ -97,6 +97,11 @@ const STUDIO_IDLE_MS: u32 = 500;
 /// [`App::follow_sleepers`] again, when the editor's server asked for it at a busy moment.
 const TIMER_SLEEPERS: usize = 9;
 
+/// The lights go down in these steps (percent of the saved level) when the PC sleeps or shuts
+/// down, this long apart, then off.
+const POWER_DOWN_STEPS: [u8; 2] = [66, 33];
+const POWER_DOWN_STEP: Duration = Duration::from_millis(150);
+
 const ID_REAPPLY: u32 = 1;
 const ID_FOLDER: u32 = 2;
 const ID_AUTOSTART: u32 = 3;
@@ -828,6 +833,11 @@ impl App {
     fn power_down(&mut self, why: &str) {
         self.suspended = true;
         let mut engine = self.engine();
+        // Down in steps rather than at once; Windows allows a second or two at most.
+        for percent in POWER_DOWN_STEPS {
+            engine.lights_away(percent);
+            std::thread::sleep(POWER_DOWN_STEP);
+        }
         let missed = engine.lights_away(0);
         log::append(&format!("{why}: lights off{}", missed_note(&engine, &missed, DIM_FOR)));
     }
