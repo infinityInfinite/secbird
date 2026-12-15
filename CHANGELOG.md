@@ -3,6 +3,8 @@
 ## [Unreleased]
 
 ### Added
+- The lights go off when the PC goes to sleep or shuts down, and come back as before on wake.
+  A keyboard on a cable stays powered then and shone all night; wireless ones sleep on their own.
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's

@@ -171,6 +171,8 @@ struct App {
     /// The session is locked, or the screen is off: the lights go down if set (#48).
     locked: bool,
     screen_off: bool,
+    /// The PC is going to sleep or shutting down: the lights are off (see [`App::power_down`]).
+    suspended: bool,
     /// Sound level and screen colour for the Audio and Screen effects, while used.
     sensors: crate::sensors::Sensors,
     /// Raw input, while used: key presses for Reactive and Ripple, and the watch for a
@@ -384,6 +386,7 @@ pub fn run() {
                 installs,
                 locked: false,
                 screen_off: false,
+                suspended: false,
                 sensors: Default::default(),
                 input: Default::default(),
                 studio_ms: STUDIO_IDLE_MS,
@@ -488,9 +491,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             TRUE as LRESULT
         }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                with_app(|app| app.power_down("shutting down"));
+            }
+            0
+        }
         WM_POWERBROADCAST => {
-            if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
+            if wparam as u32 == PBT_APMSUSPEND {
+                with_app(|app| app.power_down("going to sleep"));
+            } else if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
                 log::append("resumed from sleep");
+                with_app(|app| app.power_up());
                 with_app(|app| app.input_wakes_left = INPUT_WAKES);
                 schedule_rescan(hwnd, true);
                 start_retries(hwnd, false);
@@ -811,8 +823,29 @@ impl App {
         }
     }
 
+    /// The lights go off for good while the PC sleeps or is off: a keyboard on a cable stays
+    /// powered then, and would shine all night.
+    fn power_down(&mut self, why: &str) {
+        self.suspended = true;
+        let mut engine = self.engine();
+        let missed = engine.lights_away(0);
+        log::append(&format!("{why}: lights off{}", missed_note(&engine, &missed, DIM_FOR)));
+    }
+
+    /// Back from sleep: the lights as the lock and the screen say, as before it.
+    fn power_up(&mut self) {
+        if !std::mem::take(&mut self.suspended) {
+            return;
+        }
+        self.engine().lights_back();
+        self.set_away(self.locked, self.screen_off);
+    }
+
     fn set_away(&mut self, locked: bool, screen_off: bool) {
         (self.locked, self.screen_off) = (locked, screen_off);
+        if self.suspended {
+            return;
+        }
         let percent = TraySettings::load().away_percent().filter(|_| locked || screen_off);
         let mut engine = self.engine();
         match percent {
