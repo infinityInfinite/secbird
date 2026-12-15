@@ -96,8 +96,9 @@ const STUDIO_FRAME_MS: u32 = 1000 / secbird_core::studio::FPS;
 const STUDIO_IDLE_MS: u32 = 500;
 /// [`App::follow_sleepers`] again, when the editor's server asked for it at a busy moment.
 const TIMER_SLEEPERS: usize = 9;
-/// A wireless keyboard that woke shows its own on-board colors: its profile is sent again once
-/// it answers, tried at these delays (ms) until it does.
+/// A wireless keyboard that woke shows its own on-board colors: its profile is sent again at
+/// each of these delays (ms). The device may take commands without acting on them while it
+/// is still waking, so one answer is not proof.
 const TIMER_WAKE: usize = 11;
 const WAKE_DELAYS_MS: [u32; 4] = [SETTLE_MS, 2_000, 4_000, 8_000];
 static WAKE_STEP: AtomicUsize = AtomicUsize::new(0);
@@ -644,14 +645,15 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER if wparam == TIMER_WAKE => {
             KillTimer(hwnd, TIMER_WAKE);
-            match with_app(|app| app.reapply_after_wake()) {
-                Some(true) => {
-                    let step = WAKE_STEP.fetch_add(1, Ordering::Relaxed) + 1;
-                    if let Some(&ms) = WAKE_DELAYS_MS.get(step) {
+            let step = WAKE_STEP.load(Ordering::Relaxed);
+            let last = step + 1 >= WAKE_DELAYS_MS.len();
+            match with_app(|app| app.reapply_after_wake(last)) {
+                Some(()) => {
+                    WAKE_STEP.store(step + 1, Ordering::Relaxed);
+                    if let Some(&ms) = WAKE_DELAYS_MS.get(step + 1) {
                         SetTimer(hwnd, TIMER_WAKE, ms, None);
                     }
                 }
-                Some(false) => {}
                 // Busy: this came in during another message. Try it again shortly.
                 None => {
                     SetTimer(hwnd, TIMER_WAKE, SETTLE_MS, None);
@@ -798,8 +800,8 @@ impl App {
     }
 
     /// Send the profile that applies now to the wireless keyboards, which woke with the
-    /// on-board one. True when one didn't answer yet: it is still waking.
-    fn reapply_after_wake(&mut self) -> bool {
+    /// on-board one. `last` is the final try, which is the one that is logged.
+    fn reapply_after_wake(&mut self, last: bool) {
         let settings = TraySettings::load();
         let mut engine = self.engine();
         // The window in front decides which profile that is, as after a focus change.
@@ -813,15 +815,13 @@ impl App {
             .map(|d| d.key())
             .collect();
         if keys.is_empty() {
-            return false;
+            return;
         }
         let reports = engine.apply(&keys);
-        let waking = reports.iter().any(|r| !r.failures.is_empty());
-        if !waking {
+        if last {
             let what: Vec<String> = reports.iter().map(|r| format!("{} -> {}", r.device, r.profile)).collect();
             log::append(&format!("keyboard woke: {}", what.join(", ")));
         }
-        waking
     }
 
     /// Input from this Razer product arrived. True when it is one that is asleep: it is
