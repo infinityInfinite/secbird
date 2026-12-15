@@ -404,7 +404,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
         let dev = engine
             .devices()
             .iter()
-            .find(|d| d.key() == target || format!("{:04X}", d.pid) == target)
+            .find(|d| d.key() == target || format!("{:04X}", d.model) == target)
             .ok_or_else(|| Error::NotFound(format!("device {target}")))?;
         let mut store = Store::load(&config_dir().join("profiles.json"))?;
         match path {
@@ -854,7 +854,7 @@ fn device_json(dev: &Device) -> Value {
     };
     json!({
         "id": dev.key(),
-        "pid": format!("{:04X}", dev.pid),
+        "pid": format!("{:04X}", dev.model),
         "name": dev.name(),
         "kind": kind,
         "known": spec.is_some(),

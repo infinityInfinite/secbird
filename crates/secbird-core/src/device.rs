@@ -310,6 +310,15 @@ fn connected_mouse_pid(args: &[u8]) -> Option<u16> {
 /// Product ids flagged connected in a paired-devices reply (`00:BF`): a count, then
 /// `[connected, pid_hi, pid_lo]` per entry.
 fn connected_pids(args: &[u8]) -> Vec<u16> {
+    paired_entries(args).into_iter().filter_map(|(on, pid)| on.then_some(pid)).collect()
+}
+
+/// Every product id in a paired-devices reply, connected or not.
+fn paired_pids(args: &[u8]) -> Vec<u16> {
+    paired_entries(args).into_iter().map(|(_, pid)| pid).collect()
+}
+
+fn paired_entries(args: &[u8]) -> Vec<(bool, u16)> {
     let Some(&count) = args.first() else { return Vec::new() };
     let Some(entries) = args.get(1..1 + count as usize * 3) else { return Vec::new() };
     entries
@@ -318,7 +327,7 @@ fn connected_pids(args: &[u8]) -> Vec<u16> {
         .iter()
         .filter_map(|e| {
             let pid = u16::from_be_bytes([e[1], e[2]]);
-            (e[0] == 1 && pid != 0 && pid != 0xFFFF).then_some(pid)
+            (pid != 0 && pid != 0xFFFF).then_some((e[0] == 1, pid))
         })
         .collect()
 }
@@ -421,8 +430,21 @@ pub fn discover(api: &HidApi, db: &Db) -> Vec<Device> {
     for dev in &mut found {
         dev.identify_receiver(db);
     }
+    drop_empty_dongles(&mut found);
     found.extend(crate::sim::from_env());
     found
+}
+
+/// A dongle whose mouse is away answers for itself, so it would list the mouse a second
+/// time when that mouse is connected elsewhere (e.g. to a Multi-Dongle). Drop it then.
+fn drop_empty_dongles(found: &mut Vec<Device>) {
+    let elsewhere: Vec<(u16, CString)> = found.iter().map(|d| (d.model, d.path.clone())).collect();
+    found.retain(|d| {
+        let Ok(reply) = d.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return true };
+        let (paired, connected) = (paired_pids(reply.args()), connected_pids(reply.args()));
+        let empty = !paired.is_empty() && connected.is_empty();
+        !(empty && paired.iter().any(|&p| elsewhere.iter().any(|(m, path)| *m == p && *path != d.path)))
+    });
 }
 
 fn discover_hid(api: &HidApi, db: &Db) -> Vec<Device> {
@@ -557,7 +579,7 @@ pub fn unanswered(api: &HidApi, found: &[Device]) -> Vec<u16> {
 
 #[cfg(test)]
 mod tests {
-    use super::{connected_mouse_pid, connected_pids, parse_serial};
+    use super::{connected_mouse_pid, connected_pids, paired_pids, parse_serial};
 
     #[test]
     fn paired_mice_reply_needs_exactly_one_connected_mouse() {
@@ -577,6 +599,9 @@ mod tests {
         assert_eq!(connected_pids(&[2, 1, 0, 0xC1, 1, 2, 0x90]), vec![0x00C1, 0x0290]);
         assert_eq!(connected_pids(&[2, 0, 0, 0xC1, 1, 2, 0x90]), vec![0x0290]);
         assert!(connected_pids(&[]).is_empty());
+        // The Viper's own dongle with the mouse away: paired, not connected.
+        assert!(connected_pids(&[2, 0, 0, 0xC1, 0, 0xFF, 0xFF]).is_empty());
+        assert_eq!(paired_pids(&[2, 0, 0, 0xC1, 0, 0xFF, 0xFF]), vec![0x00C1]);
     }
 
     #[test]
