@@ -490,20 +490,17 @@ pub(crate) fn add_paired_units(api: &HidApi, db: &Db, units: &mut Vec<Device>) {
     let first = &units[0];
     let Ok(reply) = first.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return };
     let paired = connected_pids(reply.args());
-    if paired.len() < 2 {
-        return;
-    }
     let (path, pid, interface, txid) = (first.path.clone(), first.pid, first.interface, first.txid);
-    for t in TXID_CANDIDATES.into_iter().filter(|&t| t != txid) {
-        let Some(dev) = open_interface(api, &path, pid, interface, &[t], db.spec(pid)) else { continue };
-        let exact = dev.transact_as(t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[]).is_ok();
-        if exact && !dev.serial.is_empty() && units.iter().all(|u| u.serial != dev.serial) {
-            units.push(dev);
+    if paired.len() >= 2 {
+        for t in TXID_CANDIDATES.into_iter().filter(|&t| t != txid) {
+            let Some(dev) = open_interface(api, &path, pid, interface, &[t], db.spec(pid)) else { continue };
+            let exact = dev.transact_as(t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[]).is_ok();
+            if exact && !dev.serial.is_empty() && units.iter().all(|u| u.serial != dev.serial) {
+                units.push(dev);
+            }
         }
     }
-    if units.len() < 2 {
-        return;
-    }
+    // With the keyboard asleep only the mouse answers, and it is not the dongle's product.
     let mice: Vec<u16> =
         paired.into_iter().filter(|&p| p != pid && db.get(p).is_some_and(|s| s.kind == Kind::Mouse)).collect();
     if let [mouse] = mice[..] {
