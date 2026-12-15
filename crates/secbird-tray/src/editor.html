@@ -1209,7 +1209,7 @@ function railSummary(s) {
     if (!sl) return uiText('When idle: ') + DIMMING[dev.dimming].toLowerCase();
     return sl.auto === false ? uiText('Never sleeps') : uiText('Sleeps after ') + sl.minutes + uiText(' min');
   }
-  if (s.id === 'audio') return uiText('EQ, mic, noise cancelling');
+  if (s.id === 'audio') return s.rows.length === 1 ? s.rows[0].label : uiText('EQ, mic, noise cancelling');
   if (s.id === 'perf') return powerText(dev.power) + ' · ' + uiText('beta');
   if (s.id === 'profile') { const a = p.apps || []; return a.length ? a.join(', ') : uiText('No games yet'); }
   if (s.id === 'device') return dev.firmware ? uiText('Firmware ') + dev.firmware : (KINDS[dev.kind] || uiText('Device'));
@@ -1926,9 +1926,13 @@ function audioEditor(host, part) {
       el('p', { className: 'note', textContent: uiText('How much of your own voice you hear in the headset while you talk.') })));
   } else if (part === 'auto-off') {
     if (!audio['auto-off']) box.append(failed('auto-off'));
-    else box.append(group(uiText('Turn off when idle'), choices(uiText('Automatic power-off'), [[0, uiText('Never')], [5, '5 min'], [15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '60 min']],
-      audio['auto-off'][0], v => save('auto-off', [v])),
-      el('p', { className: 'note', textContent: uiText('The headset switches itself off after this long without sound.') })));
+    else {
+      const minutes = dev.auto_off_minutes || [0, 5, 15, 30, 45, 60];
+      const options = minutes.map(n => [n, n ? n + ' min' : uiText('Never')]);
+      box.append(group(uiText('Turn off when idle'), choices(uiText('Automatic power-off'), options,
+        audio['auto-off'][0], v => save('auto-off', [v])),
+        el('p', { className: 'note', textContent: uiText('The headset switches itself off after this long without sound.') })));
+    }
   }
   host.append(box);
 }
