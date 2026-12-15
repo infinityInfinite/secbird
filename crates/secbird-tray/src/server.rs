@@ -921,6 +921,7 @@ fn device_json(dev: &Device) -> Value {
         "profilesData": profiles_data,
         "audio": audio,
         "audio_errors": audio_errors,
+        "auto_off_minutes": (dev.pid == secbird_core::blackshark::PID).then_some(secbird_core::blackshark::AUTO_OFF_MINUTES),
     })
 }
 
