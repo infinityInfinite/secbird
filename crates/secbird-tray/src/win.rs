@@ -817,7 +817,7 @@ impl App {
         if keys.is_empty() {
             return;
         }
-        let reports = engine.apply(&keys);
+        let reports = engine.apply_woken(&keys);
         if last {
             let what: Vec<String> = reports.iter().map(|r| format!("{} -> {}", r.device, r.profile)).collect();
             log::append(&format!("keyboard woke: {}", what.join(", ")));

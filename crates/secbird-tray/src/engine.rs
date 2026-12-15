@@ -506,6 +506,17 @@ impl Engine {
             .collect()
     }
 
+    /// [`Engine::apply`] for devices that woke and came back with their own colors: while
+    /// away, the lights are sent anyway and dimmed again, as they were before the sleep.
+    pub fn apply_woken(&mut self, keys: &[String]) -> Vec<ApplyReport> {
+        let away = self.away.take();
+        let reports = self.apply(keys);
+        if let Some(percent) = away {
+            self.lights_away(percent);
+        }
+        reports
+    }
+
     /// Wireless mice that dropped their button remaps while asleep (#45) get them back.
     /// `skip` holds keys re-sent moments ago, left alone so a mouse that keeps losing
     /// them isn't written over and over. Returns the keys re-sent, with their reports.
