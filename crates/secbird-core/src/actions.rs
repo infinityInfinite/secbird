@@ -37,7 +37,8 @@ pub fn set_audio(dev: &Device, store: &mut Store, name: &str, values: Vec<i16>) 
         return Ok(values);
     }
     dev.audio_set(name, &values)?;
-    // The BlackShark V2 Pro has 46 sidetone steps, so a percent can snap: keep what it confirms.
+    // Keep what is confirmed: a sidetone percent snaps to the headset's 46 steps, and a THX EQ
+    // reset sends no values.
     let values = if dev.pid == crate::blackshark::PID { dev.audio_read(name)? } else { values };
     if name == "mic-preset" {
         let bands = dev.audio_read("mic-eq")?;

@@ -830,6 +830,7 @@ fn device_json(dev: &Device) -> Value {
     // Headset settings are read once and then served from memory; anything else here
     // already costs a single round trip at most.
     let (audio, audio_errors) = dev.audio_cached();
+    let thx = dev.has_thx();
     let (battery, wireless_status, charge_status) = if dev.pid == secbird_core::blackshark::PID {
         match dev.blackshark_status() {
             Ok(status) => (
@@ -922,6 +923,9 @@ fn device_json(dev: &Device) -> Value {
         "audio": audio,
         "audio_errors": audio_errors,
         "auto_off_minutes": (dev.pid == secbird_core::blackshark::PID).then_some(secbird_core::blackshark::AUTO_OFF_MINUTES),
+        // THX headsets: the service's mode names and its 31 EQ bands.
+        "eq_slots": thx.then(|| secbird_core::thx::MODES.map(|(label, _)| label)),
+        "eq_bands": thx.then_some(secbird_core::thx::FREQUENCIES),
     })
 }
 

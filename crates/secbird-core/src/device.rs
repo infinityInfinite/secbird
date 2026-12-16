@@ -67,6 +67,8 @@ pub struct Device {
     /// The tray editor reloads device state on every focus and after every change;
     /// without this each reload costs ~20 HID round trips.
     pub(crate) audio_cache: RefCell<Option<(crate::headset::Settings, BTreeMap<String, String>)>>,
+    /// Windows' THX service, where a headset's EQ lives in software (BlackShark V2 Pro 2020).
+    pub(crate) thx: Option<Box<dyn crate::thx::Backend>>,
 }
 
 impl Device {
@@ -508,7 +510,8 @@ pub fn open_interface(
             return None;
         }
         let hid = api.open_path(path).ok()?;
-        return Device::open(Box::new(hid), pid, interface, path.to_owned(), &[], spec);
+        let dev = Device::open(Box::new(hid), pid, interface, path.to_owned(), &[], spec)?;
+        return Some(Device { thx: crate::thx::for_headset(pid), ..dev });
     }
     let mut numbered: Vec<(u8, usize)> = crate::transport::feature_reports(api, path)
         .into_iter()
@@ -539,12 +542,12 @@ impl Device {
         // The receiver stays present while the headset is off. Read its radio status
         // when requested instead of dropping the device or probing it with Protocol 2.5.
         if pid == crate::blackshark::PID {
-            return Some(Device { transport, pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None) });
+            return Some(Device { transport, pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None), thx: None });
         }
         if crate::headset::is_headset(pid) {
             // Headsets have no Protocol 2.5 serial; a battery read proves it answers, and
             // gives the device its key along the way.
-            let dev = Device { transport, pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None) };
+            let dev = Device { transport, pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None), thx: None };
             dev.headset_query(crate::headset::BATTERY).ok()?;
             return Some(dev);
         }
@@ -552,7 +555,7 @@ impl Device {
             transact(transport.as_ref(), t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[], READ_RETRIES, false, &[]).ok().map(|r| (t, r))
         })?;
         let serial = parse_serial(reply.args());
-        Some(Device { transport, pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None) })
+        Some(Device { transport, pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None), thx: None })
     }
 }
 

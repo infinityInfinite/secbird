@@ -885,7 +885,7 @@ pub fn from_env() -> Vec<Device> {
 /// One [`PRESETS`] device, opened as discovery would open the hardware.
 pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
     if name == "blackshark-v2-pro" {
-        return open_blackshark(db, Some((0x01, 80)));
+        return open_blackshark(db, Some((0x01, 80))).map(|dev| dev.with_thx(Box::<crate::thx::sim::Service>::default()));
     }
     if name == "headset" {
         let path = CString::new("sim:headset").expect("no NUL");
@@ -1400,6 +1400,25 @@ mod tests {
         let off = open_blackshark(&db, None).unwrap();
         assert!(off.audio_read("sidetone").is_err());
         assert!(off.audio_set("sidetone", &[50]).is_err());
+    }
+
+    #[test]
+    fn blackshark_v2_pro_eq_comes_from_the_thx_service() {
+        let db = crate::db::Db::builtin().unwrap();
+        assert!(!open_preset("headset", &db).unwrap().has_thx(), "the V3 Pro's EQ is its own");
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert!(dev.has_thx());
+        let names: Vec<_> = dev.audio_settings().iter().map(|&(name, _, _)| name).collect();
+        assert_eq!(names[..4], ["auto-off", "sidetone", "eq-preset", "eq-0"]);
+        let music: Vec<i16> = vec![3; 31];
+        dev.audio_set("eq-3", &music).unwrap();
+        let (settings, errors) = dev.audio_cached();
+        // A fresh service has nothing saved for Custom, and THX's configuration no default.
+        assert_eq!(errors.keys().collect::<Vec<_>>(), ["eq-6"], "{errors:?}");
+        assert_eq!((&settings["eq-3"], &settings["eq-preset"]), (&music, &vec![0]));
+        let report = crate::report::probe(&dev, true);
+        assert_eq!(report.probes.len(), 3 + crate::thx::SETTINGS.len());
+        assert_eq!((report.probes[3].name, report.probes[3].command.as_str()), ("THX mode", "THX COM:06 GET"));
     }
 
     #[test]

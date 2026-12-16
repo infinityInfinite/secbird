@@ -162,17 +162,38 @@ fn decode_byte(raw: u8, eq: bool) -> i16 {
 }
 
 impl Device {
-    pub fn audio_settings(&self) -> &'static [(&'static str, &'static str, u8)] {
-        if self.pid == crate::blackshark::PID {
+    pub fn audio_settings(&self) -> Vec<(&'static str, &'static str, u8)> {
+        let own: &[_] = if self.pid == crate::blackshark::PID {
             &[("auto-off", "auto power-off", 0x41), ("sidetone", "sidetone level", 0xB4)]
         } else if is_headset(self.pid) {
             SETTINGS
         } else {
             &[]
-        }
+        };
+        let thx = if self.thx.is_some() { crate::thx::SETTINGS } else { &[] };
+        own.iter().chain(thx).copied().collect()
+    }
+
+    /// The THX service, when it holds this setting.
+    fn thx_for(&self, name: &str) -> Option<&dyn crate::thx::Backend> {
+        self.thx.as_deref().filter(|_| crate::thx::SETTINGS.iter().any(|&(n, _, _)| n == name))
+    }
+
+    /// Whether the headset's EQ comes from Windows' THX service.
+    pub fn has_thx(&self) -> bool {
+        self.thx.is_some()
+    }
+
+    /// Hand the headset a THX service (simulated devices).
+    pub fn with_thx(mut self, thx: Box<dyn crate::thx::Backend>) -> Self {
+        self.thx = Some(thx);
+        self
     }
 
     pub fn audio_read(&self, name: &str) -> Result<Vec<i16>> {
+        if let Some(thx) = self.thx_for(name) {
+            return crate::thx::read(thx, name);
+        }
         if self.pid == crate::blackshark::PID {
             return match name {
                 "auto-off" => self.blackshark_auto_off().map(|minutes| vec![minutes]),
@@ -204,6 +225,10 @@ impl Device {
     }
 
     pub fn audio_set(&self, name: &str, values: &[i16]) -> Result<()> {
+        if let Some(thx) = self.thx_for(name) {
+            self.audio_cache.borrow_mut().take();
+            return crate::thx::write(thx, name, values);
+        }
         if self.pid == crate::blackshark::PID {
             return match (name, values) {
                 ("auto-off", [minutes]) => self.set_blackshark_auto_off(*minutes),
@@ -263,15 +288,7 @@ impl Device {
     pub fn audio_state(&self) -> (Settings, BTreeMap<String, String>) {
         let mut settings = Settings::new();
         let mut errors = BTreeMap::new();
-        let names: &[&str] = if self.pid == crate::blackshark::PID {
-            &["auto-off", "sidetone"]
-        } else if is_headset(self.pid) {
-            &["anc", "eq-preset", "eq-0", "eq-1", "eq-2", "eq-3", "eq-4", "eq-5",
-                "mic-preset", "mic-eq", "sidetone", "mic-mute", "auto-off"]
-        } else {
-            &[]
-        };
-        for &name in names {
+        for (name, _, _) in self.audio_settings() {
             match self.audio_read(name) {
                 Ok(value) => { settings.insert(name.into(), value); }
                 Err(e) => { errors.insert(name.into(), e.to_string()); }

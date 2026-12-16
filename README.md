@@ -275,7 +275,8 @@ value the device answers with, so each entry can be checked against it before it
 - Tartarus V2 ([#14](https://github.com/infinityInfinite/secbird/issues/14))
 
 **Headsets**
-- BlackShark V2 Pro (2020, `0528`), USB receiver with battery and wireless connection status, and sidetone.
+- BlackShark V2 Pro (2020, `0528`), USB receiver with battery and wireless connection status, and sidetone; on Windows also
+  its EQ (16 THX modes with a 31-band EQ each), without Synapse.
 - BlackShark V3 Pro, by the contributor who wrote its support ([#18](https://github.com/infinityInfinite/secbird/pull/18))
 
 **Accessories**

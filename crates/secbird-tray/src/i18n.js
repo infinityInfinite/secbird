@@ -308,6 +308,8 @@
     'Noise cancelling': '降噪',
     'Sidetone': '侧音',
     'Auto power-off': '自动关机',
+    // THX headsets (EQ applied by Windows)
+    'Reset to THX default': '恢复 THX 默认值',
     'Not supported': '不支持',
     'EQ, mic, noise cancelling': '均衡器、麦克风、降噪',
     'Studio: ': 'Studio：',
