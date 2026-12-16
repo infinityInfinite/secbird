@@ -279,6 +279,15 @@ impl Device {
         crate::blackshark::set_auto_off_minutes(self.transport.as_ref(), minutes)
     }
 
+    pub(crate) fn blackshark_sidetone(&self) -> Result<i16> {
+        crate::blackshark::sidetone_percent(self.transport.as_ref())
+    }
+
+    pub(crate) fn set_blackshark_sidetone(&self, percent: i16) -> Result<()> {
+        self.audio_cache.borrow_mut().take();
+        crate::blackshark::set_sidetone_percent(self.transport.as_ref(), percent)
+    }
+
     /// Stable identity of this physical device: `PID:SERIAL`, or just `PID` when the
     /// device has no usable serial. Profiles are stored under this key, so two
     /// identical mice keep separate settings.

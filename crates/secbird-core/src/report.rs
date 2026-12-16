@@ -241,6 +241,15 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
                 Err(error) => (error.to_string(), String::new()),
             }
         };
+        let (sidetone_status, sidetone_reply) = if status == "disconnected" {
+            ("headset disconnected".into(), String::new())
+        } else {
+            match dev.blackshark_sidetone() {
+                Ok(0) => ("ok".into(), "off".into()),
+                Ok(percent) => ("ok".into(), format!("{percent}%")),
+                Err(error) => (error.to_string(), String::new()),
+            }
+        };
         return DeviceReport {
             pid: format!("{:04X}", dev.pid),
             name: dev.name(),
@@ -252,6 +261,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             probes: vec![
                 Probe { name: "headset status", command: "Feature FF GET".into(), status, reply },
                 Probe { name: "auto power-off", command: "Feature FF:41 GET".into(), status: timer_status, reply: timer_reply },
+                Probe { name: "sidetone", command: "Feature FF:B4 GET".into(), status: sidetone_status, reply: sidetone_reply },
             ],
             leds: Vec::new(),
             report_id: 0xFF,

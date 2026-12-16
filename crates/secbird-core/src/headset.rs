@@ -164,7 +164,7 @@ fn decode_byte(raw: u8, eq: bool) -> i16 {
 impl Device {
     pub fn audio_settings(&self) -> &'static [(&'static str, &'static str, u8)] {
         if self.pid == crate::blackshark::PID {
-            &[("auto-off", "auto power-off", 0x41)]
+            &[("auto-off", "auto power-off", 0x41), ("sidetone", "sidetone level", 0xB4)]
         } else if is_headset(self.pid) {
             SETTINGS
         } else {
@@ -174,10 +174,10 @@ impl Device {
 
     pub fn audio_read(&self, name: &str) -> Result<Vec<i16>> {
         if self.pid == crate::blackshark::PID {
-            return if name == "auto-off" {
-                self.blackshark_auto_off().map(|minutes| vec![minutes])
-            } else {
-                Err(Error::Unsupported(format!("'{name}' on this headset")))
+            return match name {
+                "auto-off" => self.blackshark_auto_off().map(|minutes| vec![minutes]),
+                "sidetone" => self.blackshark_sidetone().map(|percent| vec![percent]),
+                _ => Err(Error::Unsupported(format!("'{name}' on this headset"))),
             };
         }
         if name == "eq-preset" {
@@ -208,6 +208,8 @@ impl Device {
             return match (name, values) {
                 ("auto-off", [minutes]) => self.set_blackshark_auto_off(*minutes),
                 ("auto-off", _) => Err(Error::InvalidArg("auto-off needs one value in minutes".into())),
+                ("sidetone", [percent]) => self.set_blackshark_sidetone(*percent),
+                ("sidetone", _) => Err(Error::InvalidArg("sidetone needs one level from 0 to 100".into())),
                 _ => Err(Error::Unsupported(format!("'{name}' on this headset"))),
             };
         }
@@ -262,7 +264,7 @@ impl Device {
         let mut settings = Settings::new();
         let mut errors = BTreeMap::new();
         let names: &[&str] = if self.pid == crate::blackshark::PID {
-            &["auto-off"]
+            &["auto-off", "sidetone"]
         } else if is_headset(self.pid) {
             &["anc", "eq-preset", "eq-0", "eq-1", "eq-2", "eq-3", "eq-4", "eq-5",
                 "mic-preset", "mic-eq", "sidetone", "mic-mute", "auto-off"]

@@ -909,7 +909,8 @@ pub const PRESETS: [&str; 25] = [
 
 fn open_blackshark(db: &crate::db::Db, power: Option<(u8, u8)>) -> Option<Device> {
     let pid = crate::blackshark::PID;
-    let sim = BlackSharkSim { power, settings: Mutex::new((false, 900)), auto_off_reply: Mutex::new(false) };
+    let sim = BlackSharkSim { power, settings: Mutex::new((false, 900)), auto_off_reply: Mutex::new(false),
+        sidetone: Mutex::new(-64), sidetone_reply: Mutex::new(false) };
     Device::open(Box::new(sim), pid, crate::blackshark::INTERFACE,
         c"sim:blackshark-v2-pro".into(), &[], db.get(pid).cloned())
 }
@@ -918,6 +919,9 @@ struct BlackSharkSim {
     power: Option<(u8, u8)>,
     settings: Mutex<(bool, u16)>,
     auto_off_reply: Mutex<bool>,
+    /// Signed sidetone byte, -64 (off) to -18, as read on a real 0528.
+    sidetone: Mutex<i8>,
+    sidetone_reply: Mutex<bool>,
 }
 
 impl Transport for BlackSharkSim {
@@ -926,7 +930,10 @@ impl Transport for BlackSharkSim {
         let battery = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 5];
         let auto_off_read = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 0x41];
         let auto_off_write = [0xFF, 0x0A, 0, 0xFF, 4, 0x12, 0xF1, 5, 0x41];
+        let sidetone_read = [0xFF, 0x0A, 0, 0xFD, 4, 0, 0xF1, 5, 0x81, 0x60, 0xB4, 1];
+        let sidetone_write = [0xFF, 0x0A, 0, 0xFF, 4, 0x0E, 0xF1, 5, 1, 4, 0];
         assert_eq!(data.len(), 64);
+        *self.sidetone_reply.lock().unwrap() = false;
         if data.starts_with(&auto_off_write) {
             assert!(data[9] <= 1 && data[12..].iter().all(|&b| b == 0));
             assert!(self.power.is_some(), "writes need a live headset reply before sending");
@@ -938,6 +945,15 @@ impl Transport for BlackSharkSim {
                 assert!([900, 1800, 3600].contains(&seconds));
             }
             *settings = (data[9] == 1, seconds);
+        } else if data.starts_with(&sidetone_write) {
+            let raw = data[11] as i8;
+            assert!((-64..=-18).contains(&raw) && data[12..].iter().all(|&b| b == 0));
+            assert!(self.power.is_some(), "writes need a live headset");
+            *self.sidetone.lock().unwrap() = raw;
+        } else if data.starts_with(&sidetone_read) {
+            assert!(data[12..].iter().all(|&b| b == 0));
+            *self.sidetone_reply.lock().unwrap() = true;
+            *self.auto_off_reply.lock().unwrap() = false;
         } else {
             assert!((data.starts_with(&battery) || data.starts_with(&auto_off_read))
                 && data[9..].iter().all(|&b| b == 0));
@@ -948,6 +964,11 @@ impl Transport for BlackSharkSim {
 
     fn get_feature_report(&self, data: &mut [u8]) -> Result<usize> {
         assert_eq!((data.len(), data[0]), (64, 0xFF));
+        if *self.sidetone_reply.lock().unwrap() && self.power.is_some() {
+            data[..11].copy_from_slice(&[0xFF, 0x0C, 5, 0xFE, 0, 4, 0x1F, 5, 0x81, 0x60, 0xB4]);
+            data[11] = *self.sidetone.lock().unwrap() as u8;
+            return Ok(data.len());
+        }
         if *self.auto_off_reply.lock().unwrap() && self.power.is_some() {
             let (enabled, seconds) = *self.settings.lock().unwrap();
             data[..9].copy_from_slice(&[0xFF, 0x0C, 5, 0xFE, 0x12, 4, 0x1F, 5, 0x41]);
@@ -1314,7 +1335,7 @@ mod tests {
         assert!(off.audio_read("mic-mute").is_err());
         assert!(off.transact_as(0xFF, crate::commands::SERIAL.get(), 0, &[]).is_err());
         let report = crate::report::probe(&off, true);
-        assert_eq!(report.probes.len(), 2);
+        assert_eq!(report.probes.len(), 3);
         assert_eq!(report.probes[0].status, "disconnected");
         assert!(report.probes[0].reply.is_empty());
         assert_eq!(report.probes[1].status, "headset disconnected");
@@ -1329,7 +1350,7 @@ mod tests {
         let charging = open_blackshark(&db, Some((0x09, 80))).unwrap();
         assert!(charging.charging().unwrap());
         let report = crate::report::probe(&charging, true);
-        assert_eq!(report.probes.len(), 2);
+        assert_eq!(report.probes.len(), 3);
         assert_eq!(report.probes[0].reply, "charging");
         assert_eq!(charging.battery().unwrap(), None);
 
@@ -1352,13 +1373,33 @@ mod tests {
         let dev = open_preset("blackshark-v2-pro", &db).unwrap();
         assert_eq!(dev.audio_cached().0["auto-off"], vec![0]);
         assert!(dev.audio_set("auto-off", &[45]).is_err());
-        assert!(dev.audio_set("sidetone", &[50]).is_err());
         for minutes in [15, 30, 60, 0] {
             dev.audio_set("auto-off", &[minutes]).unwrap();
             assert_eq!(dev.audio_cached().0["auto-off"], vec![minutes]);
         }
         let report = crate::report::probe(&dev, true);
         assert_eq!(report.probes[1].reply, "off");
+    }
+
+    #[test]
+    fn blackshark_v2_pro_sidetone_snaps_to_its_46_steps_and_round_trips() {
+        let db = crate::db::Db::builtin().unwrap();
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert_eq!(dev.audio_cached().0["sidetone"], vec![0]);
+        assert!(dev.audio_set("sidetone", &[101]).is_err());
+        assert!(dev.audio_set("sidetone", &[-1]).is_err());
+        for percent in [100, 50, 1, 0] {
+            dev.audio_set("sidetone", &[percent]).unwrap();
+            let confirmed = dev.audio_cached().0["sidetone"][0];
+            assert!((confirmed - percent).abs() <= 1, "{percent} read back as {confirmed}");
+            // What was read back writes the same step again, so re-applying a profile is a no-op.
+            dev.audio_set("sidetone", &[confirmed]).unwrap();
+            assert_eq!(dev.audio_read("sidetone").unwrap(), vec![confirmed]);
+        }
+        assert_eq!(crate::report::probe(&dev, true).probes[2].reply, "off");
+        let off = open_blackshark(&db, None).unwrap();
+        assert!(off.audio_read("sidetone").is_err());
+        assert!(off.audio_set("sidetone", &[50]).is_err());
     }
 
     #[test]
