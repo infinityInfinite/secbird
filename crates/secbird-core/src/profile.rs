@@ -525,8 +525,10 @@ impl Profile {
         // or program switch doesn't wear the headset's memory with identical values.
         if !self.audio.is_empty() {
             let (current, _) = dev.audio_state();
-            for (name, values) in self.audio.iter().filter(|(n, _)| n.ends_with("preset"))
-                .chain(self.audio.iter().filter(|(n, _)| !n.ends_with("preset"))) {
+            // THX spatial audio goes first too: it has EQs of its own.
+            let first = |n: &str| n.ends_with("preset") || n == "thx-spatial";
+            for (name, values) in self.audio.iter().filter(|(n, _)| first(n))
+                .chain(self.audio.iter().filter(|(n, _)| !first(n))) {
                 if current.get(name) == Some(values) {
                     continue;
                 }

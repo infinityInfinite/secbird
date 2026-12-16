@@ -1409,16 +1409,17 @@ mod tests {
         let dev = open_preset("blackshark-v2-pro", &db).unwrap();
         assert!(dev.has_thx());
         let names: Vec<_> = dev.audio_settings().iter().map(|&(name, _, _)| name).collect();
-        assert_eq!(names[..4], ["auto-off", "sidetone", "eq-preset", "eq-0"]);
+        assert_eq!(names[..4], ["auto-off", "sidetone", "thx-spatial", "eq-preset"]);
         let music: Vec<i16> = vec![3; 31];
         dev.audio_set("eq-3", &music).unwrap();
+        dev.audio_set("bass-boost", &[1]).unwrap();
         let (settings, errors) = dev.audio_cached();
         // A fresh service has nothing saved for Custom, and THX's configuration no default.
         assert_eq!(errors.keys().collect::<Vec<_>>(), ["eq-6"], "{errors:?}");
-        assert_eq!((&settings["eq-3"], &settings["eq-preset"]), (&music, &vec![0]));
+        assert_eq!((&settings["eq-3"], &settings["eq-preset"], &settings["bass-boost"]), (&music, &vec![0], &vec![1]));
         let report = crate::report::probe(&dev, true);
         assert_eq!(report.probes.len(), 3 + crate::thx::SETTINGS.len());
-        assert_eq!((report.probes[3].name, report.probes[3].command.as_str()), ("THX mode", "THX COM:06 GET"));
+        assert_eq!((report.probes[3].name, report.probes[3].command.as_str()), ("THX spatial audio", "THX COM:04 GET"));
     }
 
     #[test]

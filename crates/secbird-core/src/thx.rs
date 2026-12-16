@@ -21,6 +21,8 @@
 //! puts back), so reading never changes the mode; it is written by switching to that mode
 //! and back. Gains are whole dB here; a band a write leaves unchanged keeps the service's exact
 //! value (its presets use half dB).
+//!
+//! Volume leveling is a numbered parameter of the service ([`Param`]).
 
 use crate::error::{Error, Result};
 
@@ -34,12 +36,26 @@ pub const MODES: [(&str, &str); 16] = [("Game", "Game Mode"), ("Game Grand", "Ga
 /// The settings, as [`crate::Device::audio_read`] names them, with a label and the COM
 /// vtable slot of their getter (for the device report).
 pub const SETTINGS: &[(&str, &str, u8)] = &[
-    ("eq-preset", "THX mode", 6),
+    ("thx-spatial", "THX spatial audio", 4), ("eq-preset", "THX mode", 6),
     ("eq-0", "Game EQ", 10), ("eq-1", "Game Grand EQ", 10), ("eq-2", "Hyperlocator EQ", 10), ("eq-3", "Music EQ", 10),
     ("eq-4", "Cinema EQ", 10), ("eq-5", "Voice EQ", 10), ("eq-6", "Custom EQ", 10), ("eq-7", "Flat EQ", 10),
     ("eq-8", "Hip Hop EQ", 10), ("eq-9", "Pop EQ", 10), ("eq-10", "EDM EQ", 10), ("eq-11", "R&B EQ", 10),
     ("eq-12", "Rock EQ", 10), ("eq-13", "Acoustic EQ", 10), ("eq-14", "Jazz EQ", 10), ("eq-15", "Classical EQ", 10),
+    ("bass-boost", "bass boost", 15), ("dialog-enhance", "dialog enhancement", 17), ("normalize", "sound normalization", 19),
 ];
+
+/// A numbered setting of the service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Param {
+    /// `GetParam`/`SetParam`: 2 is the volume leveling bypass, 3 tilt.
+    Speaker(u32),
+    /// `GetDRCLevel`/`SetDRCLevel`: volume leveling strength, 0 to 100.
+    Drc,
+}
+
+/// Settings that are a switch and a strength from 0 to 100, read and written as
+/// `[on, strength]` like the V3 Pro's `anc`: the switch, whether 1 means off, the strength.
+const LEVELS: [(&str, Param, bool, Param); 1] = [("normalize", Param::Speaker(2), true, Param::Drc)];
 
 /// Each EQ band's centre, as the editor labels them.
 pub const FREQUENCIES: [&str; 31] = ["20", "25", "31", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400",
@@ -62,6 +78,11 @@ pub trait Backend: Send {
     fn saved_gains(&self, mode: u32) -> Result<Option<Vec<f32>>>;
     /// A mode's default gains from THX's configuration for the headset, when it has one.
     fn default_gains(&self, mode: u32) -> Result<Option<Vec<f32>>>;
+    /// `thx-spatial`, `bass-boost` or `dialog-enhance`.
+    fn switch(&self, name: &str) -> Result<bool>;
+    fn set_switch(&self, name: &str, on: bool) -> Result<()>;
+    fn param(&self, param: Param) -> Result<f32>;
+    fn set_param(&self, param: Param, value: f32) -> Result<()>;
 }
 
 fn whole_db(gains: Vec<f32>) -> Vec<i16> {
@@ -96,8 +117,12 @@ fn in_mode<T>(thx: &dyn Backend, mode: u32, f: impl FnOnce() -> Result<T>) -> Re
 }
 
 pub fn read(thx: &dyn Backend, name: &str) -> Result<Vec<i16>> {
+    if let Some(&(_, switch, inverted, strength)) = LEVELS.iter().find(|l| l.0 == name) {
+        return Ok(vec![i16::from((thx.param(switch)? != 0.0) != inverted), thx.param(strength)?.round() as i16]);
+    }
     match name {
         "eq-preset" => Ok(vec![thx.mode()? as i16]),
+        "thx-spatial" | "bass-boost" | "dialog-enhance" => Ok(vec![i16::from(thx.switch(name)?)]),
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
             if thx.mode()? == mode {
@@ -117,12 +142,26 @@ pub fn read(thx: &dyn Backend, name: &str) -> Result<Vec<i16>> {
 /// puts it back to the service's default.
 pub fn write(thx: &dyn Backend, name: &str, values: &[i16]) -> Result<()> {
     let kept = |ok: bool| if ok { Ok(()) } else { Err(Error::Verify(format!("THX didn't keep the new {name}"))) };
+    if let Some(&(_, switch, inverted, level)) = LEVELS.iter().find(|l| l.0 == name) {
+        let &[on @ (0 | 1), strength @ 0..=100] = values else {
+            return Err(Error::InvalidArg(format!("'{name}' takes 1 (on) or 0 (off), then a strength from 0 to 100")));
+        };
+        let switch_value = if (on == 1) != inverted { 1.0 } else { 0.0 };
+        thx.set_param(level, f32::from(strength))?;
+        thx.set_param(switch, switch_value)?;
+        return kept(thx.param(level)?.round() as i16 == strength && thx.param(switch)? == switch_value);
+    }
     match (name, values) {
         ("eq-preset", &[m]) if (0..MODES.len() as i16).contains(&m) => {
             thx.set_mode(m as u32)?;
             kept(thx.mode()? == m as u32)
         }
         ("eq-preset", _) => Err(Error::InvalidArg(format!("THX modes are 0 to {}", MODES.len() - 1))),
+        ("thx-spatial" | "bass-boost" | "dialog-enhance", &[v @ (0 | 1)]) => {
+            thx.set_switch(name, v == 1)?;
+            kept(thx.switch(name)? == (v == 1))
+        }
+        ("thx-spatial" | "bass-boost" | "dialog-enhance", _) => Err(Error::InvalidArg(format!("'{name}' is 1 (on) or 0 (off)"))),
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
             in_mode(thx, mode, || {
@@ -167,6 +206,9 @@ mod service {
     type Set = unsafe extern "system" fn(This, *const u8, u32, *mut u64, *mut u8) -> HRESULT;
     type SetGains = unsafe extern "system" fn(This, *const u8, *const f32, *mut u64, *mut u8) -> HRESULT;
     type Reset = unsafe extern "system" fn(This, *const u8, *mut u64, *mut u8) -> HRESULT;
+    type GetParam = unsafe extern "system" fn(This, u32, *mut f32) -> HRESULT;
+    type SetParam = unsafe extern "system" fn(This, *const u8, u32, f32, *mut u64, *mut u8) -> HRESULT;
+    type SetDrc = unsafe extern "system" fn(This, *const u8, f32, *mut u64, *mut u8) -> HRESULT;
 
     /// The THX service of the headset with this USB product id.
     pub struct Service(pub u16);
@@ -229,6 +271,11 @@ mod service {
         call(THX, slot, |f: Set, this| unsafe { f(this, ORIGINATOR, value, &mut size, message.as_mut_ptr()) })
     }
 
+    /// Getter and setter slots of each switch.
+    fn switch_slots(name: &str) -> (usize, usize) {
+        match name { "bass-boost" => (15, 16), "dialog-enhance" => (17, 18), _ => (4, 5) }
+    }
+
     impl Backend for Service {
         fn mode(&self) -> Result<u32> {
             get(6)
@@ -256,8 +303,7 @@ mod service {
         }
 
         /// From `HKCU\SOFTWARE\THX\SpatialAudio\UserState`, where the service keeps one JSON
-        /// state per mode, spatial setting (`GetSpatialAudio`, slot 4) and headset:
-        /// `<mode>-<0|1>-Headphones-usb\1532\<pid>`.
+        /// state per mode, spatial setting and headset: `<mode>-<0|1>-Headphones-usb\1532\<pid>`.
         fn saved_gains(&self, mode: u32) -> Result<Option<Vec<f32>>> {
             use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_SZ};
             let name = format!("{}-{}-Headphones-usb\\1532\\{:04X}", MODES[mode as usize].1, get(4)?.min(1), self.0);
@@ -287,6 +333,31 @@ mod service {
             let gains: Option<Vec<f32>> = target.and_then(|t| t["targets"].as_array()).map(|a| a.iter().filter_map(|v| v.as_f64()).map(|v| v as f32).collect());
             Ok(gains.filter(|g| g.len() == 31))
         }
+
+        fn switch(&self, name: &str) -> Result<bool> {
+            Ok(get(switch_slots(name).0)? != 0)
+        }
+
+        fn set_switch(&self, name: &str, on: bool) -> Result<()> {
+            set(switch_slots(name).1, u32::from(on))
+        }
+
+        fn param(&self, param: Param) -> Result<f32> {
+            let mut v = 0f32;
+            match param {
+                Param::Speaker(n) => call(THX, 23, |f: GetParam, this| unsafe { f(this, n, &mut v) })?,
+                Param::Drc => call(THX, 19, |f: GetGains, this| unsafe { f(this, &mut v) })?,
+            }
+            Ok(v)
+        }
+
+        fn set_param(&self, param: Param, value: f32) -> Result<()> {
+            let (mut size, mut message) = (0u64, [0u8; 4096]);
+            match param {
+                Param::Speaker(n) => call(THX, 24, |f: SetParam, this| unsafe { f(this, ORIGINATOR, n, value, &mut size, message.as_mut_ptr()) }),
+                Param::Drc => call(THX, 20, |f: SetDrc, this| unsafe { f(this, ORIGINATOR, value, &mut size, message.as_mut_ptr()) }),
+            }
+        }
     }
 }
 
@@ -303,6 +374,8 @@ pub mod sim {
         curves: Vec<(Vec<f32>, Vec<f32>)>,
         /// How often the playing mode was changed.
         mode_changes: u32,
+        switches: [bool; 3],
+        params: std::collections::HashMap<Param, f32>,
     }
 
     impl Default for Service {
@@ -314,13 +387,19 @@ pub mod sim {
             let mut curves = vec![(vec![0.0; 31], vec![0.0; 31]); MODES.len()];
             curves[0] = (game, vec![3.0; 31]);
             curves[5] = (voice.clone(), voice);
-            Service(Mutex::new(State { mode: 0, mode_changes: 0, curves }))
+            // The test PC's values: leveling bypassed at strength 55.
+            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0)].into();
+            Service(Mutex::new(State { mode: 0, mode_changes: 0, curves, switches: [false; 3], params }))
         }
     }
 
     impl Service {
         /// How often the playing mode was changed.
         pub fn mode_changes(&self) -> u32 { self.0.lock().unwrap().mode_changes }
+    }
+
+    fn index(name: &str) -> usize {
+        match name { "bass-boost" => 0, "dialog-enhance" => 1, _ => 2 }
     }
 
     impl Backend for Service {
@@ -333,6 +412,10 @@ pub mod sim {
         fn saved_gains(&self, mode: u32) -> Result<Option<Vec<f32>>> { Ok((mode != 6 && mode != 7).then(|| self.0.lock().unwrap().curves[mode as usize].0.clone())) }
         /// THX's configuration has no target for Custom.
         fn default_gains(&self, mode: u32) -> Result<Option<Vec<f32>>> { Ok((mode != 6).then(|| self.0.lock().unwrap().curves[mode as usize].1.clone())) }
+        fn switch(&self, name: &str) -> Result<bool> { Ok(self.0.lock().unwrap().switches[index(name)]) }
+        fn set_switch(&self, name: &str, on: bool) -> Result<()> { self.0.lock().unwrap().switches[index(name)] = on; Ok(()) }
+        fn param(&self, param: Param) -> Result<f32> { Ok(self.0.lock().unwrap().params[&param]) }
+        fn set_param(&self, param: Param, value: f32) -> Result<()> { self.0.lock().unwrap().params.insert(param, value); Ok(()) }
     }
 }
 
@@ -380,6 +463,19 @@ mod tests {
     fn invalid_values_are_refused() {
         let thx = sim::Service::default();
         for (name, values) in [("eq-1", &[13; 31][..]), ("eq-1", &[0; 9][..]), ("eq-16", &[0; 10][..]), ("eq-preset", &[16][..])] {
+            assert!(write(&thx, name, values).is_err(), "{name} {values:?}");
+        }
+    }
+
+    #[test]
+    fn switches_and_sound_normalization_check_their_values() {
+        let thx = sim::Service::default();
+        write(&thx, "bass-boost", &[1]).unwrap();
+        assert_eq!((read(&thx, "bass-boost").unwrap(), read(&thx, "thx-spatial").unwrap()), (vec![1], vec![0]));
+        assert_eq!(read(&thx, "normalize").unwrap(), [0, 55], "bypassed at 55");
+        write(&thx, "normalize", &[1, 70]).unwrap();
+        assert_eq!((read(&thx, "normalize").unwrap(), thx.param(Param::Speaker(2)).unwrap()), (vec![1, 70], 0.0));
+        for (name, values) in [("bass-boost", &[2][..]), ("dialog-enhance", &[][..]), ("normalize", &[1][..]), ("normalize", &[1, 101][..])] {
             assert!(write(&thx, name, values).is_err(), "{name} {values:?}");
         }
     }

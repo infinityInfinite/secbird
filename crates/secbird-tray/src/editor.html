@@ -1171,6 +1171,7 @@ function sections() {
       has('eq-0', 'eq-preset') && { key: 'audio:eq', label: uiText('Speaker EQ') },
       has('mic-eq', 'mic-preset', 'mic-mute') && { key: 'audio:mic', label: uiText('Microphone') },
       has('anc') && { key: 'audio:anc', label: uiText('Noise cancelling') },
+      has('bass-boost', 'dialog-enhance', 'thx-spatial') && { key: 'audio:thx', label: uiText('THX') },
       has('sidetone') && { key: 'audio:sidetone', label: uiText('Sidetone') },
       has('auto-off') && { key: 'audio:auto-off', label: uiText('Auto power-off') },
     ].filter(Boolean) });
@@ -1761,8 +1762,12 @@ const MIC_PRESETS = [[32, uiText('Default')], [33, uiText('Flat')], [34, uiText(
 const AUDIO_SLOTS = [uiText('Default'), uiText('Game'), uiText('Music'), uiText('Movie'), uiText('Esports 1'), uiText('Esports 2')];
 // Headsets whose EQ runs in Windows (THX) name their own modes and bands.
 const audioSlots = () => dev.eq_slots || AUDIO_SLOTS;
+const THX_SWITCHES = [['thx-spatial', uiText('THX Spatial Audio')], ['bass-boost', uiText('Bass boost')], ['dialog-enhance', uiText('Dialog enhancement')],
+  ['normalize', uiText('Sound normalization')]];
 const AUDIO_LABELS = { anc: uiText('Noise cancelling'), 'eq-preset': uiText('Active EQ slot'), 'mic-preset': uiText('Microphone preset'),
-  'mic-eq': uiText('Microphone EQ'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Microphone mute') };
+  'mic-eq': uiText('Microphone EQ'), 'bass-boost': uiText('Bass boost'), 'dialog-enhance': uiText('Dialog enhancement'),
+  'thx-spatial': uiText('THX Spatial Audio'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Microphone mute'),
+  normalize: uiText('Sound normalization') };
 const audioLabel = name => name !== 'eq-preset' && name.startsWith('eq-') ? uiText('Speaker EQ') : (AUDIO_LABELS[name] || name);
 const audioValue = name => dev.audio && dev.audio[name];
 const audioError = name => dev.audio_errors && dev.audio_errors[name];
@@ -1789,6 +1794,10 @@ function audioSummary(part, a) {
     if (!a.anc) return unset(uiText('Not read'));
     const [mode, level] = a.anc;
     return mode === 0 ? '<span class="sw off"></span>' + uiText('Off') : (mode === 80 ? uiText('Ambient') : uiText('On')) + uiText(' · level ') + `<span class="num">${level}</span>`;
+  }
+  if (part === 'thx') {
+    const on = THX_SWITCHES.filter(([n]) => a[n] && a[n][0]).map(([, t]) => esc(t));
+    return THX_SWITCHES.some(([n]) => a[n]) ? (on.length ? on.join(' · ') : '<span class="sw off"></span>' + uiText('Off')) : unset(uiText('Not read'));
   }
   if (part === 'sidetone') return a.sidetone ? (a.sidetone[0] ? `<span class="num">${a.sidetone[0]}</span>%` : '<span class="sw off"></span>' + uiText('Off')) : unset(uiText('Not read'));
   if (part === 'auto-off') return a['auto-off'] ? (a['auto-off'][0] ? uiText`After ${`<span class="num">${a['auto-off'][0]}</span>`} min` : uiText('Never')) : unset(uiText('Not read'));
@@ -1822,6 +1831,15 @@ function audioEditor(host, part) {
     r.oninput = () => show(r.value); r.onchange = () => done(+r.value); show(value);
     return el('div', { className: 'row audio-control' }, r, out);
   };
+  // On/off settings; those read as [on, strength] get a strength slider while on.
+  const switches = list => list.forEach(([name, text]) => {
+    if (!audio[name]) { if (failed(name)) box.append(failed(name)); return; }
+    const [value, strength] = audio[name], id = 'thx-' + name;
+    const set = (on, level) => save(name, strength == null ? [on] : [on, level]);
+    const on = el('input', { type: 'checkbox', className: 'switch', id, checked: !!value, onchange: e => set(e.target.checked ? 1 : 0, strength) });
+    box.append(group(null, el('div', { className: 'row' }, on, el('label', { htmlFor: id, textContent: text })),
+      strength != null && value ? slider(text, 0, 100, strength, v => v + '%', v => set(1, v)) : ''));
+  });
   // A 10-band (THX: 31-band) equalizer like a mixing desk: each band is a fader (drag anywhere in its column,
   // arrow keys when focused, double-click for 0 dB), with the curve drawn through the knobs.
   // Sent to the headset when you let go.
@@ -1940,6 +1958,10 @@ function audioEditor(host, part) {
     if (!audio.sidetone) box.append(failed('sidetone'));
     else box.append(group(uiText('Level'), slider(uiText('Sidetone level'), 0, 100, audio.sidetone[0], v => v ? v + '%' : uiText('Off'), v => save('sidetone', [v])),
       el('p', { className: 'note', textContent: uiText('How much of your own voice you hear in the headset while you talk.') })));
+  } else if (part === 'thx') {
+    // Applied by Windows' THX audio effects on the headset's sound, not by the headset.
+    switches(THX_SWITCHES);
+    box.append(el('p', { className: 'note', textContent: uiText('Windows applies these with THX on the headset’s sound; Synapse isn’t needed.') }));
   } else if (part === 'auto-off') {
     if (!audio['auto-off']) box.append(failed('auto-off'));
     else {
