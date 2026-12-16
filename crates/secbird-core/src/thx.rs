@@ -22,7 +22,10 @@
 //! and back. Gains are whole dB here; a band a write leaves unchanged keeps the service's exact
 //! value (its presets use half dB).
 //!
-//! Volume leveling is a numbered parameter of the service ([`Param`]).
+//! Volume leveling and the microphone's effects are numbered parameters ([`Param`]); their
+//! names and order are those of THX's microphone effect (THXMicAPO: hpf-on, hpf-freq,
+//! gate-on, gate-thre, mute, gain, dre-on, dre-amt, eq10-on, eq10-preset, clarity-on,
+//! clarity-amt, deesser-on, deesser-amt, vol-norm-on, vol-norm-amt, lim-on, lim-amt).
 
 use crate::error::{Error, Result};
 
@@ -42,6 +45,8 @@ pub const SETTINGS: &[(&str, &str, u8)] = &[
     ("eq-8", "Hip Hop EQ", 10), ("eq-9", "Pop EQ", 10), ("eq-10", "EDM EQ", 10), ("eq-11", "R&B EQ", 10),
     ("eq-12", "Rock EQ", 10), ("eq-13", "Acoustic EQ", 10), ("eq-14", "Jazz EQ", 10), ("eq-15", "Classical EQ", 10),
     ("bass-boost", "bass boost", 15), ("dialog-enhance", "dialog enhancement", 17), ("normalize", "sound normalization", 19),
+    ("mic-eq", "microphone EQ", 23), ("mic-normalize", "microphone normalization", 25),
+    ("mic-noise", "microphone noise reduction", 25), ("mic-clarity", "vocal clarity", 25),
 ];
 
 /// A numbered setting of the service.
@@ -51,11 +56,21 @@ pub enum Param {
     Speaker(u32),
     /// `GetDRCLevel`/`SetDRCLevel`: volume leveling strength, 0 to 100.
     Drc,
+    /// `GetMicParams`/`SetMicParams`, in THXMicAPO's order (see the module notes).
+    Mic(u32),
 }
+
+/// The microphone EQ's switch: its bands do nothing while it is off.
+const MIC_EQ_ON: Param = Param::Mic(8);
 
 /// Settings that are a switch and a strength from 0 to 100, read and written as
 /// `[on, strength]` like the V3 Pro's `anc`: the switch, whether 1 means off, the strength.
-const LEVELS: [(&str, Param, bool, Param); 1] = [("normalize", Param::Speaker(2), true, Param::Drc)];
+const LEVELS: [(&str, Param, bool, Param); 4] = [
+    ("normalize", Param::Speaker(2), true, Param::Drc),
+    ("mic-normalize", Param::Mic(14), false, Param::Mic(15)),
+    ("mic-noise", Param::Mic(6), false, Param::Mic(7)),
+    ("mic-clarity", Param::Mic(10), false, Param::Mic(11)),
+];
 
 /// Each EQ band's centre, as the editor labels them.
 pub const FREQUENCIES: [&str; 31] = ["20", "25", "31", "40", "50", "63", "80", "100", "125", "160", "200", "250", "315", "400",
@@ -81,6 +96,8 @@ pub trait Backend: Send {
     /// `thx-spatial`, `bass-boost` or `dialog-enhance`.
     fn switch(&self, name: &str) -> Result<bool>;
     fn set_switch(&self, name: &str, on: bool) -> Result<()>;
+    fn mic_gains(&self) -> Result<Vec<f32>>;
+    fn set_mic_gains(&self, gains: &[f32]) -> Result<()>;
     fn param(&self, param: Param) -> Result<f32>;
     fn set_param(&self, param: Param, value: f32) -> Result<()>;
 }
@@ -123,6 +140,9 @@ pub fn read(thx: &dyn Backend, name: &str) -> Result<Vec<i16>> {
     match name {
         "eq-preset" => Ok(vec![thx.mode()? as i16]),
         "thx-spatial" | "bass-boost" | "dialog-enhance" => Ok(vec![i16::from(thx.switch(name)?)]),
+        // What the microphone hears: flat while the EQ is switched off.
+        "mic-eq" if thx.param(MIC_EQ_ON)? == 0.0 => Ok(vec![0; 10]),
+        "mic-eq" => Ok(whole_db(thx.mic_gains()?)),
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
             if thx.mode()? == mode {
@@ -162,6 +182,14 @@ pub fn write(thx: &dyn Backend, name: &str, values: &[i16]) -> Result<()> {
             kept(thx.switch(name)? == (v == 1))
         }
         ("thx-spatial" | "bass-boost" | "dialog-enhance", _) => Err(Error::InvalidArg(format!("'{name}' is 1 (on) or 0 (off)"))),
+        ("mic-eq", _) => {
+            let gains = merge(values, &thx.mic_gains()?)?;
+            thx.set_mic_gains(&gains)?;
+            // The bands only apply with the EQ switched on; flat, it is switched off.
+            let on = if values.iter().any(|&v| v != 0) { 1.0 } else { 0.0 };
+            thx.set_param(MIC_EQ_ON, on)?;
+            kept(thx.mic_gains()? == gains && thx.param(MIC_EQ_ON)? == on)
+        }
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
             in_mode(thx, mode, || {
@@ -194,8 +222,9 @@ mod service {
     use windows_sys::core::{GUID, HRESULT};
     use windows_sys::Win32::System::Com::{CoCreateInstance, CoIncrementMTAUsage, CLSCTX_LOCAL_SERVER};
 
-    /// IVSSrvTHXSettings: coclass, interface.
+    /// IVSSrvTHXSettings (speaker side) and IVSSrvSettings (microphone EQ): coclass, interface.
     const THX: (GUID, GUID) = (GUID::from_u128(0x2CCFC059_A1C5_4408_BCE5_0B23690DA7A2), GUID::from_u128(0x3B3AF690_70A6_4DDA_BBEA_0B96493E9DA3));
+    const MIC: (GUID, GUID) = (GUID::from_u128(0x087E4DB6_0519_4A63_9099_9201915E1371), GUID::from_u128(0x392375FF_8204_4A26_B4C5_AF4B71ACA729));
     /// Who the service records as having made a change.
     const ORIGINATOR: *const u8 = c"secbird".as_ptr().cast();
 
@@ -206,9 +235,11 @@ mod service {
     type Set = unsafe extern "system" fn(This, *const u8, u32, *mut u64, *mut u8) -> HRESULT;
     type SetGains = unsafe extern "system" fn(This, *const u8, *const f32, *mut u64, *mut u8) -> HRESULT;
     type Reset = unsafe extern "system" fn(This, *const u8, *mut u64, *mut u8) -> HRESULT;
+    type SetMicGains = unsafe extern "system" fn(This, *const f32) -> HRESULT;
     type GetParam = unsafe extern "system" fn(This, u32, *mut f32) -> HRESULT;
     type SetParam = unsafe extern "system" fn(This, *const u8, u32, f32, *mut u64, *mut u8) -> HRESULT;
     type SetDrc = unsafe extern "system" fn(This, *const u8, f32, *mut u64, *mut u8) -> HRESULT;
+    type SetMicParam = unsafe extern "system" fn(This, u32, f32) -> HRESULT;
 
     /// The THX service of the headset with this USB product id.
     pub struct Service(pub u16);
@@ -236,7 +267,7 @@ mod service {
             if hr < 0 || this.is_null() {
                 return Err(Error::Unsupported(format!("the THX Spatial Audio service isn't available (0x{:08X}); it comes with the headset's Windows driver", hr as u32)));
             }
-            // SAFETY: `this` is a live interface; slot 3 is Init(ULONG procId), slot 2
+            // SAFETY: `this` is a live interface; slot 3 of both is Init(ULONG procId), slot 2
             // IUnknown::Release, and callers name the type library's signature for `slot`.
             let hr = unsafe {
                 let vtable = *(this as *const *const *const c_void);
@@ -342,11 +373,23 @@ mod service {
             set(switch_slots(name).1, u32::from(on))
         }
 
+        fn mic_gains(&self) -> Result<Vec<f32>> {
+            let mut gains = vec![0f32; 10];
+            call(MIC, 23, |f: GetGains, this| unsafe { f(this, gains.as_mut_ptr()) })?;
+            Ok(gains)
+        }
+
+        fn set_mic_gains(&self, gains: &[f32]) -> Result<()> {
+            let gains: &[f32; 10] = gains.try_into().map_err(|_| Error::InvalidArg("the microphone EQ has 10 bands".into()))?;
+            call(MIC, 24, |f: SetMicGains, this| unsafe { f(this, gains.as_ptr()) })
+        }
+
         fn param(&self, param: Param) -> Result<f32> {
             let mut v = 0f32;
             match param {
                 Param::Speaker(n) => call(THX, 23, |f: GetParam, this| unsafe { f(this, n, &mut v) })?,
                 Param::Drc => call(THX, 19, |f: GetGains, this| unsafe { f(this, &mut v) })?,
+                Param::Mic(n) => call(MIC, 25, |f: GetParam, this| unsafe { f(this, n, &mut v) })?,
             }
             Ok(v)
         }
@@ -356,6 +399,7 @@ mod service {
             match param {
                 Param::Speaker(n) => call(THX, 24, |f: SetParam, this| unsafe { f(this, ORIGINATOR, n, value, &mut size, message.as_mut_ptr()) }),
                 Param::Drc => call(THX, 20, |f: SetDrc, this| unsafe { f(this, ORIGINATOR, value, &mut size, message.as_mut_ptr()) }),
+                Param::Mic(n) => call(MIC, 26, |f: SetMicParam, this| unsafe { f(this, n, value) }),
             }
         }
     }
@@ -375,6 +419,7 @@ pub mod sim {
         /// How often the playing mode was changed.
         mode_changes: u32,
         switches: [bool; 3],
+        mic: Vec<f32>,
         params: std::collections::HashMap<Param, f32>,
     }
 
@@ -387,9 +432,10 @@ pub mod sim {
             let mut curves = vec![(vec![0.0; 31], vec![0.0; 31]); MODES.len()];
             curves[0] = (game, vec![3.0; 31]);
             curves[5] = (voice.clone(), voice);
-            // The test PC's values: leveling bypassed at strength 55.
-            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0)].into();
-            Service(Mutex::new(State { mode: 0, mode_changes: 0, curves, switches: [false; 3], params }))
+            // The test PC's values: leveling bypassed at strength 55, mic effects off.
+            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0), (Param::Mic(6), 0.0), (Param::Mic(7), 55.0), (MIC_EQ_ON, 0.0),
+                (Param::Mic(10), 0.0), (Param::Mic(11), 55.0), (Param::Mic(14), 0.0), (Param::Mic(15), 55.0)].into();
+            Service(Mutex::new(State { mode: 0, mode_changes: 0, curves, switches: [false; 3], mic: vec![0.0; 10], params }))
         }
     }
 
@@ -414,6 +460,8 @@ pub mod sim {
         fn default_gains(&self, mode: u32) -> Result<Option<Vec<f32>>> { Ok((mode != 6).then(|| self.0.lock().unwrap().curves[mode as usize].1.clone())) }
         fn switch(&self, name: &str) -> Result<bool> { Ok(self.0.lock().unwrap().switches[index(name)]) }
         fn set_switch(&self, name: &str, on: bool) -> Result<()> { self.0.lock().unwrap().switches[index(name)] = on; Ok(()) }
+        fn mic_gains(&self) -> Result<Vec<f32>> { Ok(self.0.lock().unwrap().mic.clone()) }
+        fn set_mic_gains(&self, gains: &[f32]) -> Result<()> { self.0.lock().unwrap().mic = gains.to_vec(); Ok(()) }
         fn param(&self, param: Param) -> Result<f32> { Ok(self.0.lock().unwrap().params[&param]) }
         fn set_param(&self, param: Param, value: f32) -> Result<()> { self.0.lock().unwrap().params.insert(param, value); Ok(()) }
     }
@@ -476,6 +524,29 @@ mod tests {
         write(&thx, "normalize", &[1, 70]).unwrap();
         assert_eq!((read(&thx, "normalize").unwrap(), thx.param(Param::Speaker(2)).unwrap()), (vec![1, 70], 0.0));
         for (name, values) in [("bass-boost", &[2][..]), ("dialog-enhance", &[][..]), ("normalize", &[1][..]), ("normalize", &[1, 101][..])] {
+            assert!(write(&thx, name, values).is_err(), "{name} {values:?}");
+        }
+    }
+
+    #[test]
+    fn microphone_eq_switches_with_its_bands_and_effects_check_their_values() {
+        let thx = sim::Service::default();
+        write(&thx, "mic-eq", &[3, 2, 1, 0, 0, 0, -1, -2, -3, -4]).unwrap();
+        assert_eq!(read(&thx, "mic-eq").unwrap(), [3, 2, 1, 0, 0, 0, -1, -2, -3, -4]);
+        assert_eq!(thx.param(MIC_EQ_ON).unwrap(), 1.0, "a shaped mic EQ switches it on");
+        write(&thx, "mic-eq", &[0; 10]).unwrap();
+        assert_eq!(thx.param(MIC_EQ_ON).unwrap(), 0.0, "flat switches it off");
+        // Bands under half a dB read as 0 and are kept: flat still switches it off.
+        thx.set_mic_gains(&[0.4; 10]).unwrap();
+        thx.set_param(MIC_EQ_ON, 1.0).unwrap();
+        write(&thx, "mic-eq", &[0; 10]).unwrap();
+        assert_eq!(thx.param(MIC_EQ_ON).unwrap(), 0.0);
+        // Switched off, the bands don't apply: the EQ reads flat.
+        thx.set_mic_gains(&[5.0; 10]).unwrap();
+        assert_eq!(read(&thx, "mic-eq").unwrap(), [0; 10]);
+        write(&thx, "mic-clarity", &[1, 30]).unwrap();
+        assert_eq!((read(&thx, "mic-clarity").unwrap(), read(&thx, "mic-noise").unwrap()), (vec![1, 30], vec![0, 55]));
+        for (name, values) in [("mic-eq", &[0; 31][..]), ("mic-eq", &[][..]), ("mic-noise", &[2, 50][..]), ("mic-clarity", &[1, 101][..])] {
             assert!(write(&thx, name, values).is_err(), "{name} {values:?}");
         }
     }
