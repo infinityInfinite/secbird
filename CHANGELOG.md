@@ -12,6 +12,7 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A wireless device that is off or asleep no longer brings up "Some settings could not be applied" when a game's profile starts or ends. It answers nothing then, and gets its profile when it wakes. The warning is still shown for what you switch by hand and for refusals that are not timeouts.
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).

@@ -76,6 +76,18 @@ pub struct ApplyReport {
     pub device: String,
     pub profile: String,
     pub failures: Vec<String>,
+    /// A wireless device that answered nothing at all: off or asleep, not broken.
+    pub asleep: bool,
+}
+
+/// Whether these failures are those of a wireless device that is off or asleep: it answers
+/// nothing, so every one of them is a timeout.
+fn asleep(wireless: bool, timeouts: &[bool]) -> bool {
+    wireless && !timeouts.is_empty() && timeouts.iter().all(|&t| t)
+}
+
+fn is_timeout(e: &secbird_core::Error) -> bool {
+    matches!(e, secbird_core::Error::Device { status: secbird_core::proto::Status::Timeout, .. } | secbird_core::Error::NoReply(_))
 }
 
 impl Engine {
@@ -490,17 +502,19 @@ impl Engine {
                     // this copy of the store is never saved.
                     p.lighting_off |= self.away.is_some();
                     let name = p.effective(self.foreground()).to_string();
-                    let failures = p
+                    let errors: Vec<(String, bool)> = p
                         .apply(&name, dev)
                         .into_iter()
-                        .filter_map(|a| a.result.err().map(|e| format!("{}: {e}", a.setting)))
+                        .filter_map(|a| a.result.err().map(|e| (format!("{}: {e}", a.setting), is_timeout(&e))))
                         .collect();
-                    ApplyReport { device: dev.name(), profile: name, failures }
+                    let asleep = asleep(dev.spec.as_ref().is_some_and(|s| s.wireless), &errors.iter().map(|e| e.1).collect::<Vec<_>>());
+                    ApplyReport { device: dev.name(), profile: name, failures: errors.into_iter().map(|e| e.0).collect(), asleep }
                 }
                 Err(e) => ApplyReport {
                     device: dev.name(),
                     profile: String::new(),
                     failures: vec![format!("profiles.json: {e}")],
+                    asleep: false,
                 },
             })
             .collect()
@@ -521,12 +535,14 @@ impl Engine {
                 if !p.buttons_lost(&name, dev) {
                     return None;
                 }
-                let failures = p
+                let errors: Vec<(String, bool)> = p
                     .apply_buttons(&name, dev)
                     .into_iter()
-                    .filter_map(|a| a.result.err().map(|e| format!("{}: {e}", a.setting)))
+                    .filter_map(|a| a.result.err().map(|e| (format!("{}: {e}", a.setting), is_timeout(&e))))
                     .collect();
-                Some((dev.key(), ApplyReport { device: self.label(dev), profile: name, failures }))
+                let asleep = asleep(dev.spec.as_ref().is_some_and(|s| s.wireless), &errors.iter().map(|e| e.1).collect::<Vec<_>>());
+                let failures = errors.into_iter().map(|e| e.0).collect();
+                Some((dev.key(), ApplyReport { device: self.label(dev), profile: name, failures, asleep }))
             })
             .collect()
     }
@@ -629,9 +645,17 @@ fn expire(until: &mut HashMap<String, Instant>, now: Instant) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::expire;
+    use super::{asleep, expire};
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_a_wireless_device_that_answers_nothing_counts_as_asleep() {
+        assert!(asleep(true, &[true, true, true]));
+        assert!(!asleep(true, &[true, false]), "one refusal that is not a timeout is a real failure");
+        assert!(!asleep(false, &[true, true]), "a wired device that times out is not asleep");
+        assert!(!asleep(true, &[]));
+    }
 
     #[test]
     fn retries_run_out_one_device_at_a_time() {
