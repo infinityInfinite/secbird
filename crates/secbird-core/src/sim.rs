@@ -158,8 +158,6 @@ pub struct SimState {
     pub active_slot: Option<u8>,
     /// On-board profile slots (`05:*`): slot id (1-5) -> 250-byte header. `None` = no multi-slot support.
     pub onboard_slots: Option<BTreeMap<u8, Vec<u8>>>,
-    /// Indicator LED colors for on-board slots (`05:0C`/`05:8C`).
-    pub onboard_colors: BTreeMap<u8, [u8; 3]>,
     /// On-device macro memory (`None` = no macros): id -> (header, steps). Sized like a Basilisk V3.
     pub macros: Option<BTreeMap<u16, SimMacro>>,
     /// Bytes freed by deleted macros, not reusable until the memory is compacted.
@@ -222,7 +220,6 @@ impl SimState {
             auto_sleep_saved: None,
             active_slot: None,
             onboard_slots: None,
-            onboard_colors: BTreeMap::new(),
             paired: Vec::new(),
             dock_light: None,
             battery: None,
@@ -319,7 +316,6 @@ impl SimState {
                     return (Failed, vec![]);
                 }
                 slots.remove(&slot);
-                self.onboard_colors.remove(&slot);
                 self.buttons.retain(|(s, _, _), _| *s != slot);
                 if self.active_slot == Some(slot) {
                     self.active_slot = slots.keys().next().copied();
@@ -361,29 +357,6 @@ impl SimState {
                 }
                 head[off..off + n].copy_from_slice(&a[5..5 + n]);
                 ok(a[..size as usize].to_vec())
-            }
-            cmd::PROFILE_RESET => {
-                let slot = a[0];
-                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
-                    return (Failed, vec![]);
-                }
-                ok(vec![slot])
-            }
-            c if c == cmd::PROFILE_COLOR.get() => {
-                let slot = a[0];
-                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
-                    return (Failed, vec![]);
-                }
-                let [r, g, b] = self.onboard_colors.get(&slot).copied().unwrap_or([0xFF, 0xFF, 0xFF]);
-                ok(vec![slot, r, g, b])
-            }
-            cmd::PROFILE_COLOR => {
-                let slot = a[0];
-                if !self.onboard_slots.as_ref().unwrap().contains_key(&slot) {
-                    return (Failed, vec![]);
-                }
-                self.onboard_colors.insert(slot, [a[1], a[2], a[3]]);
-                ok(a[..4].to_vec())
             }
             _ => (NotSupported, vec![]),
         }
@@ -3104,7 +3077,7 @@ mod tests {
     #[test]
     fn onboard_slots_handles_naga_v3_pro_id_layout_and_failed_metadata() {
         /// Models the Naga V3 Pro (`00E8`) replies: `05:81` returns `[05, 01, 00, 00, 00, 00]`
-        /// and `05:88`/`05:8C` return `Status::Failed` for unnamed/fixed-color slots.
+        /// and `05:88` returns `Status::Failed` for unnamed slots.
         struct NagaV3Slots {
             inner: Sim,
             reply: Mutex<Option<[u8; REPORT_LEN]>>,
@@ -3124,7 +3097,7 @@ mod tests {
                     *self.reply.lock().unwrap() = Some(b);
                     return Ok(());
                 }
-                if cmd == cmd::PROFILE_NAME.get() || cmd == cmd::PROFILE_COLOR.get() {
+                if cmd == cmd::PROFILE_NAME.get() {
                     let mut b = [0u8; REPORT_LEN];
                     b[0] = 3; // Status::Failed
                     b[1] = data[2];
@@ -3165,7 +3138,6 @@ mod tests {
         assert_eq!(slots[0].id, 1);
         assert!(slots[0].active);
         assert!(slots[0].name.is_empty());
-        assert!(slots[0].color.is_none());
     }
 
     #[test]
@@ -3251,15 +3223,42 @@ mod tests {
     }
 
     #[test]
-    fn onboard_slot_list_uses_firmware_capacity_byte() {
+    fn onboard_slot_list_respects_database_cap() {
+        // Like the Basilisk V3 (0099): `devices.json` caps it at 4 slots while `05:81`
+        // starts with `05`. Slot 5 must be refused and `max_slots` stays 4.
         let mut spec = Sim::spec_for(NAGA_PID).unwrap();
-        spec.onboard_profiles = 4; // lower than the 05 byte the firmware reports in 05:81
+        spec.onboard_profiles = 4;
         let dev = Sim::naga().open(NAGA_PID, Some(spec)).unwrap();
         let (cap, ids) = dev.onboard_slot_list().unwrap();
-        assert_eq!(cap, 5);
+        assert_eq!(cap, 4);
         assert_eq!(ids, vec![1]);
-        // Creating slot 5 succeeds because 05:81 reported capacity 5.
-        dev.create_onboard_slot(5, None).unwrap();
-        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 5]);
+        assert!(matches!(dev.create_onboard_slot(5, None), Err(Error::InvalidArg(_))));
+        dev.create_onboard_slot(4, None).unwrap();
+        assert_eq!(dev.onboard_slot_ids().unwrap(), vec![1, 4]);
+    }
+
+    #[test]
+    fn onboard_slot_writes_refused_without_opt_in() {
+        // A device without `onboard_profiles` in `devices.json` (e.g. a keyboard or an
+        // unopted-in mouse) must reject multi-slot write methods with Error::Unsupported
+        // before sending any 05:* or 02:0C write packets.
+        let sim = Sim::keyboard();
+        let dev = sim.open(KEYBOARD_PID, Sim::spec_for(KEYBOARD_PID)).unwrap();
+        assert!(!dev.supports_onboard_slots());
+
+        let path = std::env::temp_dir().join("secbird-test-no-optin-slots.json");
+        let _ = std::fs::remove_file(&path);
+        let mut store = crate::profile::Store::load(&path).unwrap();
+
+        let sent_before = sim.state().log.len();
+        assert!(matches!(dev.create_onboard_slot(2, Some("x")), Err(Error::Unsupported(_))));
+        assert!(matches!(dev.delete_onboard_slot(2), Err(Error::Unsupported(_))));
+        assert!(matches!(dev.set_active_onboard_slot(2), Err(Error::Unsupported(_))));
+        assert!(matches!(dev.set_onboard_slot_name(1, "x"), Err(Error::Unsupported(_))));
+        assert!(matches!(crate::actions::save_buttons_to_slot(&dev, &mut store, 2), Err(Error::Unsupported(_))));
+        assert!(matches!(crate::actions::delete_onboard_slot(&dev, &mut store, 2), Err(Error::Unsupported(_))));
+        assert_eq!(sim.state().log.len(), sent_before, "no USB packets sent when not opted in");
+
+        let _ = std::fs::remove_file(&path);
     }
 }

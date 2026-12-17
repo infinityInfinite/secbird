@@ -853,7 +853,7 @@ fn macro_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Err
 }
 
 fn slot_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
-    let max = secbird_core::commands::MAX_ONBOARD_SLOTS;
+    let max = dev.max_onboard_slots();
     let parse_slot = |s: &str| -> Result<u8, Error> {
         let n: u8 = s.parse().map_err(|_| Error::InvalidArg(format!("bad slot '{s}': use 1 to {max}")))?;
         if !(1..=max).contains(&n) {

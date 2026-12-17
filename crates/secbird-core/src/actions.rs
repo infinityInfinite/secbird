@@ -318,32 +318,49 @@ pub fn restore_all_buttons(dev: &Device, store: &mut Store) -> Result<usize> {
 /// "Save to mouse": the active profile's button remaps go into the mouse's active on-board
 /// slot, so they work without Secretarybird. Returns the slot written.
 pub fn save_buttons_to_mouse(dev: &Device, store: &mut Store) -> Result<u8> {
-    save_buttons_to_slot(dev, store, dev.saved_slot())
+    save_buttons_to_slot_inner(dev, store, dev.saved_slot(), dev.supports_onboard_slots())
 }
 
-/// Write the active profile's button remaps into an existing on-board slot `slot` (1-5).
-/// Only sends button assignments (`02:0C`), leaving the slot's 250-byte header untouched and
-/// never creating slots implicitly. What each button held there before is kept first (once,
-/// so it stays Synapse's or the factory setting), and buttons an earlier save wrote to that
-/// same slot that this profile doesn't remap go back to it. Other slots are left untouched.
-/// Returns the slot written.
+/// Write the active profile's button remaps into an existing on-board slot `slot` (1-5) on a
+/// device opted in via `onboard_profiles` in `devices.json`. Only sends button assignments
+/// (`02:0C`), leaving the slot's 250-byte header untouched and never creating slots implicitly.
+/// What each button held there before is kept first (once, so it stays Synapse's or the
+/// factory setting), and buttons an earlier save wrote to that same slot that this profile
+/// doesn't remap go back to it. Other slots are left untouched. Returns the slot written.
 pub fn save_buttons_to_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<u8> {
-    match dev.onboard_slot_list() {
-        Ok((max, ids)) => {
-            if !(1..=max).contains(&slot) {
-                return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
+    if !dev.supports_onboard_slots() {
+        return Err(crate::error::Error::Unsupported(format!(
+            "{} does not support multi-slot on-board profiles",
+            dev.name()
+        )));
+    }
+    save_buttons_to_slot_inner(dev, store, slot, true)
+}
+
+fn save_buttons_to_slot_inner(dev: &Device, store: &mut Store, slot: u8, check_slots: bool) -> Result<u8> {
+    if check_slots {
+        match dev.onboard_slot_list() {
+            Ok((max, ids)) => {
+                if !(1..=max).contains(&slot) {
+                    return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
+                }
+                if !ids.is_empty() && !ids.contains(&slot) {
+                    return Err(crate::error::Error::InvalidArg(format!(
+                        "on-board slot {slot} doesn't exist on the device; create it first with `slot new {slot}`"
+                    )));
+                }
             }
-            if !ids.is_empty() && !ids.contains(&slot) {
-                return Err(crate::error::Error::InvalidArg(format!(
-                    "on-board slot {slot} doesn't exist on the device; create it first with `slot new {slot}`"
-                )));
+            Err(_) => {
+                let max = dev.max_onboard_slots();
+                if !(1..=max).contains(&slot) {
+                    return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
+                }
             }
         }
-        Err(_) => {
-            let max = dev.max_onboard_slots();
-            if !(1..=max).contains(&slot) {
-                return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
-            }
+    } else {
+        let max = dev.max_onboard_slots();
+        if !(1..=max).contains(&slot) {
+            return Err(crate::error::Error::InvalidArg(format!("on-board slot {slot}: use 1 to {max}")));
         }
     }
     if dev.buttons().is_empty() {
@@ -486,6 +503,12 @@ pub fn put_back_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<usize>
 /// "Save to mouse" backup for that slot so the original Synapse or factory settings cannot
 /// be dropped without putting them back first.
 pub fn delete_onboard_slot(dev: &Device, store: &mut Store, slot: u8) -> Result<()> {
+    if !dev.supports_onboard_slots() {
+        return Err(crate::error::Error::Unsupported(format!(
+            "{} does not support multi-slot on-board profiles",
+            dev.name()
+        )));
+    }
     if store.for_device(dev).onboard_save(slot).is_some() {
         return Err(crate::error::Error::InvalidArg(format!(
             "on-board slot {slot} has saved button remaps; put it back first before deleting"

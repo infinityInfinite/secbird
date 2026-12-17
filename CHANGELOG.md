@@ -10,10 +10,9 @@
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
 - `secbird report` lists the LEDs that answer the older lighting commands, on devices that use
   them or show no zones under the newer ones (#101).
-- Multiple hardware on-board profile slots (1–5) on opted-in mice (`onboard_profiles` in
-  `devices.json`, hardware-verified on Naga V3 Pro `00E8`) without Razer Synapse: list,
-  create, switch, and delete slots (`05:80`, `05:81`, `05:02`, `05:03`, `05:04`/`05:84`,
-  `05:08`/`05:88`) from `secbird slot` / `secbird button save-to-mouse --slot N` and from
+- Multiple on-board profile slots on mice with on-board profile memory (Naga V3 Pro and Basilisk
+  V3): list, create, switch, and delete slots from `secbird slot`, save and put back individual
+  slots with `secbird button save-to-mouse --slot N` / `put-back --slot N`, and manage slots from
   "Saved on the mouse" in the editor, with independent per-slot backups.
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.

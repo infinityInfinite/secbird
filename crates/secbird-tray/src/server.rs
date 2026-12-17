@@ -363,16 +363,17 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
     };
     let max_slots = hw_info.as_ref().map_or_else(|| dev.max_onboard_slots(), |(cap, _)| *cap);
     let hw_slots = hw_info.map(|(_, slots)| slots);
-    let active_slot = if keyboard {
-        1
-    } else {
-        hw_slots
-            .as_ref()
-            .and_then(|slots| slots.iter().find(|s| s.active).map(|s| s.id))
-            .unwrap_or_else(|| dev.active_onboard_slot().unwrap_or(1))
-    };
     let profiles = store.for_device(dev);
     let remapped = &profiles.active().buttons;
+    let active_slot = if keyboard {
+        1
+    } else if let Some(id) = hw_slots.as_ref().and_then(|slots| slots.iter().find(|s| s.active).map(|s| s.id)) {
+        id
+    } else if !remapped.is_empty() || !profiles.onboard_slots.is_empty() {
+        dev.active_onboard_slot().unwrap_or(1)
+    } else {
+        1
+    };
     let onboard_active = profiles.onboard_save(active_slot);
     // Before a "Save to mouse" the active slot holds our remap; the original is in its backup.
     let original = |key: &str| onboard_active.and_then(|o| o.before.get(key)).cloned();
@@ -427,7 +428,6 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
                         "id": s.id,
                         "name": s.name,
                         "active": s.active,
-                        "color": s.color,
                         "saved": profiles.onboard_save(s.id).map(save_json),
                     })
                 })

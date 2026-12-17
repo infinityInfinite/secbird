@@ -196,7 +196,9 @@ pub const MAX_ONBOARD_SLOTS: u8 = 5;
 /// Number of saved on-board profiles: GET only, `[count]`.
 pub const PROFILE_COUNT: Command = Command::new(0x05, 0x00);
 pub const PROFILE_COUNT_SIZE: u8 = 0x01;
-/// Saved on-board profile slot ids: GET only, `[total, id1, id2, ...]`.
+/// Saved on-board profile slot ids: GET only, `[count, id1, id2, ...]` where byte 0 is the
+/// number of following entry slots in the reply (not necessarily the model's usable slot limit;
+/// Basilisk V3 reports `05 01` while `devices.json` caps it at 4).
 pub const PROFILE_IDS: Command = Command::new(0x05, 0x01);
 pub const PROFILE_IDS_SIZE: u8 = 0x50;
 /// Create a new on-board profile slot: SET `[slot]` (1-5).
@@ -211,11 +213,6 @@ pub const PROFILE_SLOT_SIZE: u8 = 0x01;
 pub const PROFILE_NAME: Command = Command::new(0x05, 0x08);
 pub const PROFILE_NAME_CHUNK: usize = 64;
 pub const PROFILE_HEADER_LEN: usize = 250;
-/// Reset an on-board profile slot to factory defaults: SET `[slot]` (1-5).
-pub const PROFILE_RESET: Command = Command::new(0x05, 0x0B);
-/// Indicator LED color of an on-board profile slot: `[slot, r, g, b]`.
-pub const PROFILE_COLOR: Command = Command::new(0x05, 0x0C);
-pub const PROFILE_COLOR_SIZE: u8 = 0x04;
 
 /// Polling rate code (sent to the device) for a rate in Hz.
 pub fn polling_code(hz: u32) -> Option<u8> {
