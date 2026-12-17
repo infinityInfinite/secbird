@@ -17,6 +17,9 @@
 - A keyboard on Bluetooth that reports vendor 068E (the DeathStalker V2 Pro) is listed as
   "DeathStalker V2 Pro (Bluetooth)" (#106, thanks a3k7dotmd). A Bluetooth device that connects
   while the tray is running now shows up right away, not at the next rescan.
+- A wireless device that is off or asleep no longer brings up "Some settings could not be
+  applied" when a program's profile starts or ends; the failures go to the log. Picking a
+  profile by hand still warns (#125, thanks Mitch4ever).
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).

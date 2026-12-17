@@ -741,7 +741,7 @@ impl App {
             log::append(&format!("found: {}", new_names.join(", ")));
         }
         self.follow_sleepers();
-        self.notify_failures(&reports);
+        self.notify_failures(&reports, false);
         self.warn_synapse(&synapse);
         self.check_battery();
         self.start_listeners();
@@ -905,7 +905,7 @@ impl App {
         if !settings.popups_off {
             osd::show(&format!("{} profile", names.join(", ")));
         }
-        self.notify_failures(&reports);
+        self.notify_failures(&reports, false);
         self.update_tooltip();
     }
 
@@ -936,7 +936,7 @@ impl App {
             log::append(&format!("{}: button remaps were gone (asleep?), sent {} again", report.device, report.profile));
         }
         let reports: Vec<ApplyReport> = restored.into_iter().map(|(_, r)| r).collect();
-        self.notify_failures(&reports);
+        self.notify_failures(&reports, false);
     }
 
     fn check_battery(&mut self) {
@@ -1007,16 +1007,19 @@ impl App {
         }
     }
 
-    fn notify_failures(&self, reports: &[ApplyReport]) {
-        let lines: Vec<String> = reports
-            .iter()
-            .filter(|r| !r.failures.is_empty())
-            .map(|r| format!("{} ({}): {}", r.device, r.profile, r.failures.join("; ")))
-            .collect();
-        if !lines.is_empty() {
-            for line in &lines {
-                log::append(&format!("apply failed: {line}"));
+    /// Tell about settings a device refused. A wireless device that answered nothing is off or
+    /// asleep: that goes to the log only, as it is sent its profile again when it wakes.
+    /// `always` is for what a person just asked for, where silence would look like a bug.
+    fn notify_failures(&self, reports: &[ApplyReport], always: bool) {
+        let mut lines: Vec<String> = Vec::new();
+        for r in reports.iter().filter(|r| !r.failures.is_empty()) {
+            let line = format!("{} ({}): {}", r.device, r.profile, r.failures.join("; "));
+            log::append(&format!("apply failed: {line}"));
+            if always || !r.asleep {
+                lines.push(line);
             }
+        }
+        if !lines.is_empty() {
             self.balloon("Some settings could not be applied", &lines.join("\n"));
         }
     }
@@ -1358,7 +1361,7 @@ impl App {
                 if let Some((key, name)) = self.profile_items.get(idx).cloned() {
                     let result = self.engine().switch_profile(&key, &name);
                     match result {
-                        Ok(reports) => self.notify_failures(&reports),
+                        Ok(reports) => self.notify_failures(&reports, true),
                         Err(e) => self.balloon("Could not switch profile", &e.to_string()),
                     }
                     self.update_tooltip();
