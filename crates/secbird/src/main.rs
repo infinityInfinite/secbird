@@ -57,7 +57,8 @@ SETTINGS (saved to the active profile):
   sync <RRGGBB>             Same color everywhere (skips devices with lighting control off)
   audio [SETTING [VALUES...]]
                             Headset hardware: no arguments lists every setting, one
-                            reads it, more set it (e.g. `audio anc 1 3`)
+                            reads it, more set it (e.g. `audio anc 1 3`; `audio eq-3 reset`
+                            puts a THX EQ back to its default)
 
 
 STUDIO (layered lighting drawn on the PC; runs while the tray runs, any device, any effect):
@@ -367,10 +368,11 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
         // Headset hardware settings: no arguments lists them, one reads, more set.
         "audio" => match rest {
             [] => {
-                if !secbird_core::headset::is_headset(dev.pid) {
+                let settings = dev.audio_settings();
+                if settings.is_empty() {
                     return Err(Error::Unsupported(format!("{} has no headset settings", dev.name())));
                 }
-                for &(key, label, _) in secbird_core::headset::SETTINGS {
+                for &(key, label, _) in &settings {
                     match dev.audio_read(key) {
                         Ok(values) => println!("  {key:<12} {}", values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
                         Err(e) => println!("  {key:<12} {e}  ({label})"),
@@ -383,8 +385,10 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                 Ok(())
             }
             [name, values @ ..] => {
+                // `reset`: back to the default, where the headset has one (THX).
                 let values: Vec<i16> = values
                     .iter()
+                    .filter(|v| !(values.len() == 1 && *v == "reset"))
                     .map(|v| v.parse().map_err(|_| Error::InvalidArg(format!("'{v}' is not a number"))))
                     .collect::<Result<_, _>>()?;
                 let confirmed = actions::set_audio(dev, &mut store, name, values)?;

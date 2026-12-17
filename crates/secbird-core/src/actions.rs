@@ -30,12 +30,16 @@ fn check_lighting(dev: &Device, store: &mut Store) -> Result<()> {
 /// confirmed values are returned, so callers don't need another read to show them.
 /// A microphone preset carries its own bands, so those are read back and saved too.
 pub fn set_audio(dev: &Device, store: &mut Store, name: &str, values: Vec<i16>) -> Result<Vec<i16>> {
-    if dev.audio_read(name).ok() == Some(values.clone()) {
+    // The BlackShark receiver checks the value and skips an identical write itself.
+    if dev.pid != crate::blackshark::PID && dev.audio_read(name).ok() == Some(values.clone()) {
         store.for_device(dev).active_mut().audio.insert(name.into(), values.clone());
         store.save()?;
         return Ok(values);
     }
     dev.audio_set(name, &values)?;
+    // Keep what is confirmed: a sidetone percent snaps to the headset's 46 steps, and a THX EQ
+    // reset sends no values.
+    let values = if dev.pid == crate::blackshark::PID { dev.audio_read(name)? } else { values };
     if name == "mic-preset" {
         let bands = dev.audio_read("mic-eq")?;
         store.for_device(dev).active_mut().audio.insert("mic-eq".into(), bands);
