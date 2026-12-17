@@ -33,6 +33,7 @@ pub mod report;
 pub mod scroll;
 pub mod sim;
 pub mod studio;
+pub mod thx;
 pub mod transport;
 pub mod update;
 

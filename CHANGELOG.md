@@ -7,6 +7,23 @@
   is connected, its battery level, and charging or fully charged, using a read-only status query.
   The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
   ZipitoOverkill).
+- BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes)
+  and read the setting back from the headset. A 15-minute idle shutdown was verified on Windows.
+- BlackShark V2 Pro (2020, `0528`): sidetone (hearing your own microphone), 0 (off) to 100 in the
+  editor, `secbird audio sidetone` and the device report. The headset has 46 steps, so a level
+  snaps to the nearest one and the confirmed value is saved. Verified on hardware (firmware 1.00.13).
+- BlackShark V2 Pro (2020, `0528`), Windows: speaker EQ without Synapse. This headset has no EQ
+  in its firmware; Windows applies it through the THX Spatial Audio service its driver installs,
+  and Secretarybird drives that service's COM interface: the 16 THX modes and each mode's 31-band
+  EQ, reset to THX's default with the editor's button or `secbird audio eq-N reset`. Every write
+  is read back from the service; verified on hardware with Synapse not installed.
+- BlackShark V2 Pro (2020, `0528`), Windows: a THX tile with THX spatial audio, bass boost,
+  dialog enhancement and sound normalization (volume leveling, with a strength from 0 to 100).
+  Each is read back from the THX service; verified on hardware.
+- BlackShark V2 Pro (2020, `0528`), Windows: the 10-band microphone EQ, and the microphone's
+  volume normalization, noise reduction and vocal clarity, each with a strength. Read back from
+  the THX service on hardware; not heard yet (the test headset's microphone doesn't work),
+  which the editor says.
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
