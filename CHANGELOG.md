@@ -10,6 +10,10 @@
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
 - `secbird report` lists the LEDs that answer the older lighting commands, on devices that use
   them or show no zones under the newer ones (#101).
+- Multiple hardware on-board profile slots (1–5) on supported mice without Razer Synapse:
+  list, create, switch, and delete slots (`05:80`, `05:81`, `05:02`, `05:03`, `05:04`/`05:84`,
+  `05:08`/`05:88`) from `secbird slot` / `secbird button save-to-mouse --slot N` and from
+  "Saved on the mouse" in the editor, with independent per-slot backups.
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
