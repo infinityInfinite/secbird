@@ -183,10 +183,7 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
     for info in infos {
         let pid = info.product_id();
         let features = crate::transport::feature_reports(api, info.path());
-        // A headset only answers on its vendor collection; its other interfaces would
-        // open as Protocol 2.5 and fail.
-        let audio = !crate::headset::is_headset(pid) || (info.usage_page() == 0xFF14 && info.usage() == 1);
-        let dev = audio
+        let dev = crate::device::matches_control_collection(info)
             .then(|| crate::device::open_interface(api, info.path(), pid, info.interface_number(), &TXID_CANDIDATES, db.spec(pid)))
             .flatten();
         interfaces.push(Interface {
@@ -194,8 +191,8 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
             interface: info.interface_number(),
             usage_page: format!("{:04X}", info.usage_page()),
             usage: format!("{:04X}", info.usage()),
-            txid: dev.as_ref().map(|d| format!("{:02X}", d.txid)),
-            report_id: dev.as_ref().map(|d| d.report_id()),
+            txid: dev.as_ref().filter(|d| d.pid != crate::blackshark::PID).map(|d| format!("{:02X}", d.txid)),
+            report_id: dev.as_ref().map(|d| if d.pid == crate::blackshark::PID { 0xFF } else { d.report_id() }),
             features,
         });
         // One full probe per product, from the first interface that answers.
@@ -217,6 +214,39 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
 
 /// Send every read-only probe to one device.
 pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
+    if dev.pid == crate::blackshark::PID {
+        let (status, reply) = match dev.blackshark_status() {
+            Ok(status) if status.connected => {
+                let mut reply = status.battery.map(|percent| format!("{percent}% battery")).unwrap_or_default();
+                if let Some(charge) = status.charge {
+                    if !reply.is_empty() {
+                        reply.push_str(", ");
+                    }
+                    reply.push_str(charge.as_str());
+                }
+                if reply.is_empty() {
+                    reply.push_str("battery unavailable");
+                }
+                ("connected".to_string(), reply)
+            }
+            Ok(_) => ("disconnected".to_string(), String::new()),
+            Err(error) => (error.to_string(), String::new()),
+        };
+        return DeviceReport {
+            pid: format!("{:04X}", dev.pid),
+            name: dev.name(),
+            in_database: dev.spec.is_some(),
+            simulated,
+            interface: dev.interface,
+            txid: String::new(),
+            serial: String::new(),
+            probes: vec![Probe { name: "headset status", command: "Feature FF GET".into(), status, reply }],
+            leds: Vec::new(),
+            report_id: 0xFF,
+            dock: Vec::new(),
+            dock_leds: Vec::new(),
+        };
+    }
     if crate::headset::is_headset(dev.pid) {
         let mut probes: Vec<Probe> = [("battery", crate::headset::BATTERY), ("charging", crate::headset::CHARGING)]
             .into_iter()
@@ -367,7 +397,9 @@ impl std::fmt::Display for Report {
                 (false, false) => "NOT in database",
             };
             writeln!(f, "\nDevice {} {} ({known})", d.pid, d.name)?;
-            if d.txid.is_empty() {
+            if d.pid == "0528" {
+                writeln!(f, "  interface {}, feature report FF (wireless receiver)", d.interface)?;
+            } else if d.txid.is_empty() {
                 writeln!(f, "  interface {}, no serial (it answers its own HID audio reports)", d.interface)?;
             } else {
                 let id = if d.report_id != 0 { format!(", report id {}", d.report_id) } else { String::new() };
