@@ -161,7 +161,7 @@ impl Device {
     /// Send one command and wait for its reply. `size` is the argument length the
     /// device expects for this command.
     pub fn transact(&self, command: Command, size: u8, args: &[u8]) -> Result<Report> {
-        if crate::headset::is_headset(self.pid) {
+        if crate::headset::is_headset(self.pid) || self.pid == crate::blackshark::PID {
             return Err(Error::Unsupported("this headset speaks HID audio reports, not Protocol 2.5".into()));
         }
         transact(self.transport.as_ref(), self.txid, command, size, args, READ_RETRIES, false, &[])
@@ -175,6 +175,7 @@ impl Device {
         echo: usize,
         retries: u32,
     ) -> Result<Report> {
+        self.check_blackshark_protocol()?;
         let echo = &args[..echo.min(args.len())];
         let mut result = Err(Error::NoReply(command));
         for _ in 0..ECHO_SENDS {
@@ -232,6 +233,7 @@ impl Device {
 
     /// [`Device::transact`] for commands that write flash and answer slowly.
     pub(crate) fn transact_slow(&self, command: Command, size: u8, args: &[u8]) -> Result<Report> {
+        self.check_blackshark_protocol()?;
         transact(self.transport.as_ref(), self.txid, command, size, args, FLASH_RETRIES, false, &[])
     }
 
@@ -242,6 +244,7 @@ impl Device {
 
     /// [`Device::transact`] with another transaction id (see [`DOCK_TXID`]).
     pub fn transact_as(&self, txid: u8, command: Command, size: u8, args: &[u8]) -> Result<Report> {
+        self.check_blackshark_protocol()?;
         transact(self.transport.as_ref(), txid, command, size, args, READ_RETRIES, true, &[])
     }
 
@@ -261,6 +264,21 @@ impl Device {
     /// Keyboards answer the DPI query with zeros; a mouse reports its sensitivity.
     fn looks_like_mouse(&self) -> bool {
         self.get(cmd::DPI, cmd::DPI_SIZE, &[0]).is_ok_and(|r| r.args().get(1..3).is_some_and(|x| x != [0, 0]))
+    }
+
+    fn check_blackshark_protocol(&self) -> Result<()> {
+        if self.pid == crate::blackshark::PID {
+            return Err(Error::Unsupported("this headset uses its own battery status report".into()));
+        }
+        Ok(())
+    }
+
+    /// Ask the BlackShark V2 Pro (2020) receiver for fresh radio and battery status.
+    pub fn blackshark_status(&self) -> Result<crate::blackshark::Status> {
+        if self.pid != crate::blackshark::PID {
+            return Err(Error::Unsupported("BlackShark V2 Pro (2020) status".into()));
+        }
+        crate::blackshark::read(self.transport.as_ref())
     }
 
     /// Stable identity of this physical device: `PID:SERIAL`, or just `PID` when the
@@ -408,12 +426,22 @@ pub struct Candidate {
     pub path: CString,
 }
 
+pub(crate) fn matches_control_collection(info: &hidapi::DeviceInfo) -> bool {
+    match info.product_id() {
+        crate::blackshark::PID => info.vendor_id() == crate::db::RAZER_VID
+            && info.interface_number() == crate::blackshark::INTERFACE
+            && info.usage_page() == 0xFF00 && info.usage() == 1,
+        pid if crate::headset::is_headset(pid) => info.usage_page() == 0xFF14 && info.usage() == 1,
+        _ => true,
+    }
+}
+
 pub fn candidates(api: &HidApi) -> Vec<Candidate> {
     let mut out: Vec<Candidate> = api
         .device_list()
         .filter(|d| is_razer(d.vendor_id(), d.product_id()))
         // Audio headsets only speak their own protocol, and only on the vendor collection.
-        .filter(|d| !crate::headset::is_headset(d.product_id()) || (d.usage_page() == 0xFF14 && d.usage() == 1))
+        .filter(|d| matches_control_collection(d))
         .map(|d| Candidate {
             pid: d.product_id(),
             interface: d.interface_number(),
@@ -548,6 +576,14 @@ pub fn open_interface(
     txids: &[u8],
     spec: Option<DeviceSpec>,
 ) -> Option<Device> {
+    if pid == crate::blackshark::PID {
+        api.device_list().find(|d| d.path() == path && d.product_id() == pid && matches_control_collection(d))?;
+        if !crate::transport::feature_reports(api, path).contains(&(0xFF, crate::blackshark::REPORT_LEN - 1)) {
+            return None;
+        }
+        let hid = api.open_path(path).ok()?;
+        return Device::open(Box::new(hid), pid, interface, path.to_owned(), &[], spec);
+    }
     let mut numbered: Vec<(u8, usize)> = crate::transport::feature_reports(api, path)
         .into_iter()
         .filter(|&(id, len)| id != 0 && len >= REPORT_LEN)
@@ -574,6 +610,11 @@ impl Device {
         txids: &[u8],
         spec: Option<DeviceSpec>,
     ) -> Option<Device> {
+        // The receiver stays present while the headset is off. Read its radio status
+        // when requested instead of dropping the device or probing it with Protocol 2.5.
+        if pid == crate::blackshark::PID {
+            return Some(Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None) });
+        }
         if crate::headset::is_headset(pid) {
             // Headsets have no Protocol 2.5 serial; a battery read proves it answers, and
             // gives the device its key along the way.

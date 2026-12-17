@@ -254,7 +254,11 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
         for d in &devices {
             let known = if d.spec.is_some() { "" } else { "  (not in database)" };
             let serial = if d.serial.is_empty() { String::new() } else { format!(", serial {}", d.serial) };
-            println!("{:04X}  {}  [interface {}, txid {:02X}{serial}]{known}", d.pid, d.name(), d.interface, d.txid);
+            if d.pid == secbird_core::blackshark::PID {
+                println!("{:04X}  {}  [wireless receiver, interface {}]{known}", d.pid, d.name(), d.interface);
+            } else {
+                println!("{:04X}  {}  [interface {}, txid {:02X}{serial}]{known}", d.pid, d.name(), d.interface, d.txid);
+            }
         }
         for pid in secbird_core::device::unanswered(&api, &devices).into_iter().filter(|p| selects(*p, "", "")) {
             match db.get(pid) {
@@ -388,6 +392,7 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                 Ok(())
             }
         },
+        "battery" if dev.pid == secbird_core::blackshark::PID => print_blackshark_status(dev),
         "battery" => match dev.battery()? {
             None => {
                 println!("Wired device, no battery.");
@@ -1086,15 +1091,39 @@ fn scroll_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Er
 }
 
 fn print_scroll_wheel(w: &secbird_core::ScrollWheel) {
-    println!("Scroll mode   {}", w.mode);
+    if let Some(mode) = w.mode {
+        println!("Scroll mode   {mode}");
+    }
     if w.precision {
         println!("Skipped       {}", secbird_core::scroll::modes_text(&w.disabled));
     }
-    println!("Acceleration  {}", w.acceleration);
-    println!("Smart-Reel    {}", w.smart_reel);
+    if let Some(a) = w.acceleration {
+        println!("Acceleration  {a}");
+    }
+    if let Some(a) = w.smart_reel {
+        println!("Smart-Reel    {a}");
+    }
+}
+
+fn print_blackshark_status(dev: &Device) -> Result<(), Error> {
+    let status = dev.blackshark_status()?;
+    println!("Wireless  {}", if status.connected { "Connected" } else { "Headset disconnected" });
+    match status.battery {
+        Some(percent) => println!("Battery   {percent}%"),
+        None if status.charge != Some(secbird_core::blackshark::ChargeState::Charging) => println!("Battery   Unavailable"),
+        None => {}
+    }
+    if let Some(charge) = status.charge {
+        println!("Charge    {}", charge.as_str());
+    }
+    Ok(())
 }
 
 fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
+    if dev.pid == secbird_core::blackshark::PID {
+        println!("Device    {} ({:04X})", dev.name(), dev.pid);
+        return print_blackshark_status(dev);
+    }
     if secbird_core::headset::is_headset(dev.pid) {
         println!("Device    {} ({:04X})", dev.name(), dev.pid);
         println!("Battery   {}%{}", dev.battery()?.unwrap_or(0), if dev.charging()? { " (charging)" } else { "" });
@@ -1156,7 +1185,15 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
             true => String::new(),
             false => format!(", skips {}", secbird_core::scroll::modes_text(&w.disabled)),
         };
-        println!("Scroll    {}{skipped}; acceleration {}, Smart-Reel {}", w.mode, w.acceleration, w.smart_reel);
+        let parts: Vec<String> = [
+            w.mode.map(|m| format!("{m}{skipped}")),
+            w.acceleration.map(|a| format!("acceleration {a}")),
+            w.smart_reel.map(|a| format!("Smart-Reel {a}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        println!("Scroll    {}", parts.join("; "));
     }
     if let Some(spec) = &dev.spec {
         if !spec.leds.is_empty() {

@@ -3,11 +3,17 @@
 ## [Unreleased]
 
 ### Added
+- BlackShark V2 Pro (2020, `0528`): the wireless receiver is listed and shows whether the headset
+  is connected, its battery level, and charging or fully charged, using a read-only status query.
+  The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
+  ZipitoOverkill).
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
   on-board keymap commands on keyboards and keypads, learned from the Tartarus V2 Pro (#76, thanks
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
+- `secbird report` lists the LEDs that answer the older lighting commands, on devices that use
+  them or show no zones under the newer ones (#101).
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
@@ -15,10 +21,22 @@
 - A Multi-Dongle with two connected devices (a Viper V3 Pro and a DeathStalker V2 Pro) now shows
   both. Each device answers on its own transaction id; before, only the first answer was kept and
   the mouse appeared as the keyboard. The mouse keeps its own product id, so its profiles are the
-  same on its own dongle. Tested on real hardware with that pair; no simulator test yet.
+  same on its own dongle. Tested on real hardware with that pair.
+- A keyboard on Bluetooth that reports vendor 068E (the DeathStalker V2 Pro) is listed as
+  "DeathStalker V2 Pro (Bluetooth)" (#106, thanks a3k7dotmd). A Bluetooth device that connects
+  while the tray is running now shows up right away, not at the next rescan.
+- A wireless device that is off or asleep no longer brings up "Some settings could not be
+  applied" when a program's profile starts or ends; the failures go to the log. Picking a
+  profile by hand still warns (#125, thanks Mitch4ever).
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).
+- Naga V2 Pro: the scroll wheel section shows, with the scroll acceleration toggle. The section
+  used to need every wheel setting to answer, and this mouse only answers acceleration (#108).
+- BlackWidow Chroma: Studio effects animate on the keyboard instead of stopping after the first
+  frame (#101).
+- BlackWidow Chroma: the M1-M5 macro keys are drawn down the left of the keyboard in Studio and
+  per-key colors, so each can be colored on its own (#101).
 - Naga V3 Pro (Wireless, `00E8`): uses interface 3 and standard polling (`00:85`), matching
   its device report (`00:C0` returns `NotSupported`, #91, #102).
 - Mouse button remapping and "Save to mouse": reads and writes (`02:0C`/`02:8C`) now require
