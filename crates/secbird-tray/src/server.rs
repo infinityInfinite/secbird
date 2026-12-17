@@ -694,6 +694,7 @@ fn settings_json(engine: &Engine) -> Value {
         "battery_warning_at": s.low_battery(),
         "auto_switch": !s.auto_switch_off,
         "away_lights": s.away_lights.as_deref().unwrap_or(""),
+        "sleep_lights_off": s.sleep_lights_off,
         "editor_language": s.editor_language(),
         "synapse": engine.synapse(),
     })
@@ -723,6 +724,7 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
                     s.battery_warning_at = Some(b.value);
                 }
                 "auto_switch" => s.auto_switch_off = !b.on,
+                "sleep_lights_off" => s.sleep_lights_off = b.on,
                 "editor_language" => {
                     let want = b.data.as_str().unwrap_or_default();
                     if !crate::settings::EDITOR_LANGUAGES.contains(&want) {
