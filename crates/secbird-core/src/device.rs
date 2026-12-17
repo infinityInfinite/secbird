@@ -254,6 +254,10 @@ impl Device {
         self.transact(command.get(), size, args)
     }
 
+    fn is_wireless(&self) -> bool {
+        self.spec.as_ref().is_some_and(|s| s.wireless)
+    }
+
     /// Keyboards answer the DPI query with zeros; a mouse reports its sensitivity.
     fn looks_like_mouse(&self) -> bool {
         self.get(cmd::DPI, cmd::DPI_SIZE, &[0]).is_ok_and(|r| r.args().get(1..3).is_some_and(|x| x != [0, 0]))
@@ -440,6 +444,9 @@ pub fn discover(api: &HidApi, db: &Db) -> Vec<Device> {
 fn drop_empty_dongles(found: &mut Vec<Device>) {
     let elsewhere: Vec<(u16, CString)> = found.iter().map(|d| (d.model, d.path.clone())).collect();
     found.retain(|d| {
+        if !d.is_wireless() {
+            return true;
+        }
         let Ok(reply) = d.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return true };
         let (paired, connected) = (paired_pids(reply.args()), connected_pids(reply.args()));
         let empty = !paired.is_empty() && connected.is_empty();
@@ -488,6 +495,9 @@ fn discover_hid(api: &HidApi, db: &Db) -> Vec<Device> {
 /// real product, so a mouse isn't shown as the keyboard whose USB id the dongle carries.
 pub(crate) fn add_paired_units(api: &HidApi, db: &Db, units: &mut Vec<Device>) {
     let first = &units[0];
+    if !first.is_wireless() {
+        return;
+    }
     let Ok(reply) = first.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return };
     let paired = connected_pids(reply.args());
     let (path, pid, interface, txid) = (first.path.clone(), first.pid, first.interface, first.txid);
@@ -500,9 +510,22 @@ pub(crate) fn add_paired_units(api: &HidApi, db: &Db, units: &mut Vec<Device>) {
             }
         }
     }
-    // With the keyboard asleep only the mouse answers, and it is not the dongle's product.
+    rename_mouse_units(units, &paired, db);
+}
+
+/// With the keyboard of a Multi-Dongle asleep only the mouse answers, and it is not the
+/// dongle's product: give those units the mouse's own entry. Receivers that are a mouse's
+/// own (docks, the HyperPolling dongle) keep their entry and profile key unless two or
+/// more devices are connected.
+pub(crate) fn rename_mouse_units(units: &mut [Device], connected: &[u16], db: &Db) {
+    let Some(first) = units.first() else { return };
+    let pid = first.pid;
+    let mouse_receiver = first.spec.as_ref().is_some_and(|s| s.kind == Kind::Mouse);
+    if connected.len() < 2 && mouse_receiver {
+        return;
+    }
     let mice: Vec<u16> =
-        paired.into_iter().filter(|&p| p != pid && db.get(p).is_some_and(|s| s.kind == Kind::Mouse)).collect();
+        connected.iter().copied().filter(|&p| p != pid && db.get(p).is_some_and(|s| s.kind == Kind::Mouse)).collect();
     if let [mouse] = mice[..] {
         for dev in units.iter_mut().filter(|d| d.looks_like_mouse()) {
             dev.model = mouse;
