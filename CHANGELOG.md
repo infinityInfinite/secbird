@@ -7,6 +7,11 @@
   is connected, its battery level, and charging or fully charged, using a read-only status query.
   The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
   ZipitoOverkill).
+- BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes)
+  and read the setting back from the headset. A 15-minute idle shutdown was verified on Windows.
+- BlackShark V2 Pro (2020, `0528`): sidetone (hearing your own microphone), 0 (off) to 100 in the
+  editor, `secbird audio sidetone` and the device report. The headset has 46 steps, so a level
+  snaps to the nearest one and the confirmed value is saved. Verified on hardware (firmware 1.00.13).
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's

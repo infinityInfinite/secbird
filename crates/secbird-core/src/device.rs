@@ -206,6 +206,7 @@ impl Device {
 
     /// [`Device::send_only`] with another transaction id (see [`DOCK_TXID`]).
     pub(crate) fn send_only_as(&self, txid: u8, command: Command, size: u8, args: &[u8]) -> Result<()> {
+        self.check_blackshark_protocol()?;
         let req = Report::request(txid, command, size, args);
         let mut buf = [0u8; REPORT_LEN + 1];
         buf[1..].copy_from_slice(&req.0);
@@ -256,7 +257,7 @@ impl Device {
 
     fn check_blackshark_protocol(&self) -> Result<()> {
         if self.pid == crate::blackshark::PID {
-            return Err(Error::Unsupported("this headset uses its own battery status report".into()));
+            return Err(Error::Unsupported("this headset uses its own HID reports".into()));
         }
         Ok(())
     }
@@ -267,6 +268,24 @@ impl Device {
             return Err(Error::Unsupported("BlackShark V2 Pro (2020) status".into()));
         }
         crate::blackshark::read(self.transport.as_ref())
+    }
+
+    pub(crate) fn blackshark_auto_off(&self) -> Result<i16> {
+        crate::blackshark::auto_off_minutes(self.transport.as_ref())
+    }
+
+    pub(crate) fn set_blackshark_auto_off(&self, minutes: i16) -> Result<()> {
+        self.audio_cache.borrow_mut().take();
+        crate::blackshark::set_auto_off_minutes(self.transport.as_ref(), minutes)
+    }
+
+    pub(crate) fn blackshark_sidetone(&self) -> Result<i16> {
+        crate::blackshark::sidetone_percent(self.transport.as_ref())
+    }
+
+    pub(crate) fn set_blackshark_sidetone(&self, percent: i16) -> Result<()> {
+        self.audio_cache.borrow_mut().take();
+        crate::blackshark::set_sidetone_percent(self.transport.as_ref(), percent)
     }
 
     /// Stable identity of this physical device: `PID:SERIAL`, or just `PID` when the

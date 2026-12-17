@@ -162,7 +162,24 @@ fn decode_byte(raw: u8, eq: bool) -> i16 {
 }
 
 impl Device {
+    pub fn audio_settings(&self) -> &'static [(&'static str, &'static str, u8)] {
+        if self.pid == crate::blackshark::PID {
+            &[("auto-off", "auto power-off", 0x41), ("sidetone", "sidetone level", 0xB4)]
+        } else if is_headset(self.pid) {
+            SETTINGS
+        } else {
+            &[]
+        }
+    }
+
     pub fn audio_read(&self, name: &str) -> Result<Vec<i16>> {
+        if self.pid == crate::blackshark::PID {
+            return match name {
+                "auto-off" => self.blackshark_auto_off().map(|minutes| vec![minutes]),
+                "sidetone" => self.blackshark_sidetone().map(|percent| vec![percent]),
+                _ => Err(Error::Unsupported(format!("'{name}' on this headset"))),
+            };
+        }
         if name == "eq-preset" {
             // 13 reports the legacy EQ selector; Valkyrie selects the active slot in
             // its EQ order table instead (the same table Synapse reads).
@@ -187,6 +204,15 @@ impl Device {
     }
 
     pub fn audio_set(&self, name: &str, values: &[i16]) -> Result<()> {
+        if self.pid == crate::blackshark::PID {
+            return match (name, values) {
+                ("auto-off", [minutes]) => self.set_blackshark_auto_off(*minutes),
+                ("auto-off", _) => Err(Error::InvalidArg("auto-off needs one value in minutes".into())),
+                ("sidetone", [percent]) => self.set_blackshark_sidetone(*percent),
+                ("sidetone", _) => Err(Error::InvalidArg("sidetone needs one level from 0 to 100".into())),
+                _ => Err(Error::Unsupported(format!("'{name}' on this headset"))),
+            };
+        }
         let (set, args) = encode(name, values)?;
         if name == "eq-preset" {
             let mut orders = Vec::new();
@@ -237,13 +263,18 @@ impl Device {
     pub fn audio_state(&self) -> (Settings, BTreeMap<String, String>) {
         let mut settings = Settings::new();
         let mut errors = BTreeMap::new();
-        if is_headset(self.pid) {
-            for name in ["anc", "eq-preset", "eq-0", "eq-1", "eq-2", "eq-3", "eq-4", "eq-5",
-                "mic-preset", "mic-eq", "sidetone", "mic-mute", "auto-off"] {
-                match self.audio_read(name) {
-                    Ok(value) => { settings.insert(name.into(), value); }
-                    Err(e) => { errors.insert(name.into(), e.to_string()); }
-                }
+        let names: &[&str] = if self.pid == crate::blackshark::PID {
+            &["auto-off", "sidetone"]
+        } else if is_headset(self.pid) {
+            &["anc", "eq-preset", "eq-0", "eq-1", "eq-2", "eq-3", "eq-4", "eq-5",
+                "mic-preset", "mic-eq", "sidetone", "mic-mute", "auto-off"]
+        } else {
+            &[]
+        };
+        for &name in names {
+            match self.audio_read(name) {
+                Ok(value) => { settings.insert(name.into(), value); }
+                Err(e) => { errors.insert(name.into(), e.to_string()); }
             }
         }
         (settings, errors)
