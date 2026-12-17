@@ -6,13 +6,14 @@ use crate::{apps, osd, server};
 use std::ffi::CString;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use secbird_core::update::Release;
+use secbird_core::blackshark::ChargeState;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -98,9 +99,9 @@ const STUDIO_IDLE_MS: u32 = 500;
 const TIMER_SLEEPERS: usize = 9;
 
 /// The lights go down in these steps (percent of the saved level) when the PC sleeps or shuts
-/// down, this long apart, then off.
-const POWER_DOWN_STEPS: [u8; 4] = [80, 60, 40, 20];
-const POWER_DOWN_STEP: Duration = Duration::from_millis(80);
+/// down, this long apart, then off (see [`App::power_down`]).
+const POWER_DOWN_STEPS: [u8; 9] = [90, 80, 70, 60, 50, 40, 30, 20, 10];
+const POWER_DOWN_STEP: Duration = Duration::from_millis(50);
 
 const ID_REAPPLY: u32 = 1;
 const ID_FOLDER: u32 = 2;
@@ -828,18 +829,25 @@ impl App {
         }
     }
 
-    /// The lights go off for good while the PC sleeps or is off: a keyboard on a cable stays
-    /// powered then, and would shine all night.
+    /// If set, the lights of devices that keep power while the PC sleeps or is off go
+    /// down: a wireless keyboard charging on its cable would shine all night. Only those
+    /// (see [`Engine::powered_in_sleep`]), so this is one awake device, quick enough for the
+    /// second or two Windows gives.
     fn power_down(&mut self, why: &str) {
+        if !TraySettings::load().sleep_lights_off {
+            return;
+        }
+        let started = Instant::now();
+        let charging: Vec<String> = self.batteries.iter().filter(|b| matches!(b.charge, Some(ChargeState::Charging | ChargeState::Full))).map(|b| b.key.clone()).collect();
+        let keys = self.engine().powered_in_sleep(&charging);
+        if keys.is_empty() {
+            return;
+        }
         self.suspended = true;
         let mut engine = self.engine();
-        // Down in steps rather than at once; Windows allows a second or two at most.
-        for percent in POWER_DOWN_STEPS {
-            engine.lights_away(percent);
-            std::thread::sleep(POWER_DOWN_STEP);
-        }
-        let missed = engine.lights_away(0);
-        log::append(&format!("{why}: lights off{}", missed_note(&engine, &missed, DIM_FOR)));
+        let missed = engine.power_down(&keys, &POWER_DOWN_STEPS, POWER_DOWN_STEP);
+        let missed = if missed.is_empty() { String::new() } else { format!("; not answering: {}", engine.names(&missed)) };
+        log::append(&format!("{why}: lights off on {} ({} ms){missed}", engine.names(&keys), started.elapsed().as_millis()));
     }
 
     /// Back from sleep: the lights as the lock and the screen say, as before it.

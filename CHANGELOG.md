@@ -3,8 +3,11 @@
 ## [Unreleased]
 
 ### Added
-- The lights go off when the PC goes to sleep or shuts down, and come back as before on wake.
-  A keyboard on a cable stays powered then and shone all night; wireless ones sleep on their own.
+- Settings → "Lights off when the PC sleeps" (off by default): a wireless keyboard charging on its
+  cable while on its receiver stays powered when the PC sleeps or shuts down, and shone all night.
+  Its lights now fade out then and come back on wake. Only that case: on the cable alone or the
+  receiver alone the keyboard goes dark by itself, and nothing else is touched. Needs the newer
+  lighting commands; older keyboards (BlackWidow Chroma, standard lighting) stay lit.
 - BlackShark V2 Pro (2020, `0528`): the wireless receiver is listed and shows whether the headset
   is connected, its battery level, and charging or fully charged, using a read-only status query.
   The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
