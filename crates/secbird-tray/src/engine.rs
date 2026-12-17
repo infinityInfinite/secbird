@@ -46,8 +46,8 @@ pub const DIM_FOR: Duration = Duration::from_secs(30);
 pub struct Battery {
     pub key: String,
     pub name: String,
-    pub percent: u8,
-    pub charging: bool,
+    pub percent: Option<u8>,
+    pub charge: Option<secbird_core::blackshark::ChargeState>,
 }
 
 /// A connected Razer product that can't be controlled (yet), shown so it isn't silently missing.
@@ -229,8 +229,17 @@ impl Engine {
         self.devices
             .iter()
             .filter_map(|d| {
-                let percent = d.battery().ok().flatten()?;
-                Some(Battery { key: d.key(), name: d.name(), percent, charging: d.charging().unwrap_or(false) })
+                use secbird_core::blackshark::ChargeState;
+                let (percent, charge) = if d.pid == secbird_core::blackshark::PID {
+                    let status = d.blackshark_status().ok()?;
+                    (status.battery, status.charge)
+                } else {
+                    let percent = d.battery().ok().flatten()?;
+                    let charge = if d.charging().unwrap_or(false) { ChargeState::Charging } else { ChargeState::Discharging };
+                    (Some(percent), Some(charge))
+                };
+                (percent.is_some() || matches!(charge, Some(ChargeState::Charging | ChargeState::Full)))
+                    .then(|| Battery { key: d.key(), name: d.name(), percent, charge })
             })
             .collect()
     }

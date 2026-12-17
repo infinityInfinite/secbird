@@ -275,6 +275,7 @@ value the device answers with, so each entry can be checked against it before it
 - Tartarus V2 ([#14](https://github.com/infinityInfinite/secbird/issues/14))
 
 **Headsets**
+- BlackShark V2 Pro (2020, `0528`), USB receiver with battery and wireless connection status.
 - BlackShark V3 Pro, by the contributor who wrote its support ([#18](https://github.com/infinityInfinite/secbird/pull/18))
 
 **Accessories**
@@ -304,7 +305,8 @@ Basilisk V4 Pro, Basilisk V4 HyperSpeed and the BlackShark V3 (non-Pro,
 
 ### Not supported yet
 
-- Headsets other than the BlackShark V3 Pro: Kraken, BlackShark V2 HyperSpeed ([#85](https://github.com/infinityInfinite/secbird/issues/85))
+- Kraken, BlackShark V2 HyperSpeed ([#85](https://github.com/infinityInfinite/secbird/issues/85))
+  and BlackShark V2 Pro (2023, [#90](https://github.com/infinityInfinite/secbird/issues/90)).
 - Bluetooth connections: a first try is in, untested ([#10](https://github.com/infinityInfinite/secbird/issues/10))
 - Laptop cooling pads
 - Chroma Addressable RGB Controller (shows up, but has no setup screen yet)

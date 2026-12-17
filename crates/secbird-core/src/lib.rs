@@ -10,6 +10,7 @@
 //! ```
 
 pub mod actions;
+pub mod blackshark;
 pub mod buttons;
 pub mod commands;
 #[cfg(windows)]

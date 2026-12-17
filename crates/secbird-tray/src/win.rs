@@ -940,17 +940,23 @@ impl App {
     }
 
     fn check_battery(&mut self) {
+        use secbird_core::blackshark::ChargeState;
         self.engine().refresh_battery_lights();
         let batteries = self.engine().batteries();
         let settings = TraySettings::load();
         let low = settings.low_battery();
         for b in &batteries {
-            if b.charging || b.percent >= low.saturating_add(10) {
+            if matches!(b.charge, Some(ChargeState::Charging | ChargeState::Full))
+                || b.percent.is_some_and(|percent| percent >= low.saturating_add(10))
+            {
                 self.low_battery.remove(&b.key);
-            } else if b.percent <= low && self.low_battery.insert(b.key.clone()) {
-                log::append(&format!("low battery: {} {}%", b.name, b.percent));
-                if !settings.battery_warning_off {
-                    self.balloon("Battery low", &format!("{}: {}%", b.name, b.percent));
+            } else if let Some(percent) = b.percent.filter(|&percent| percent <= low)
+            {
+                if self.low_battery.insert(b.key.clone()) {
+                    log::append(&format!("low battery: {} {percent}%", b.name));
+                    if !settings.battery_warning_off {
+                        self.balloon("Battery low", &format!("{}: {percent}%", b.name));
+                    }
                 }
             }
         }
@@ -976,6 +982,7 @@ impl App {
     }
 
     fn update_tooltip(&self) {
+        use secbird_core::blackshark::ChargeState;
         let mut text = format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
         let engine = self.engine();
         if engine.devices().is_empty() {
@@ -989,11 +996,16 @@ impl App {
                     active = format!("{now} (auto: {exe})");
                 }
             }
-            let battery = match self.batteries.iter().find(|b| b.key == dev.key()) {
-                Some(b) if b.charging => format!(" · {}% charging", b.percent),
-                Some(b) => format!(" · {}%", b.percent),
-                None => String::new(),
-            };
+            let mut battery = String::new();
+            if let Some(b) = self.batteries.iter().find(|b| b.key == dev.key()) {
+                if let Some(percent) = b.percent {
+                    battery = format!(" · {percent}%");
+                }
+                if let Some(charge @ (ChargeState::Charging | ChargeState::Full)) = b.charge {
+                    battery.push_str(if b.percent.is_some() { " " } else { " · " });
+                    battery.push_str(charge.as_str());
+                }
+            }
             text.push_str(&format!("\n{}: {active}{battery}", engine.label(dev)));
         }
         if !engine.synapse().is_empty() {
