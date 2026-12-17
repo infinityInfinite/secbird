@@ -130,16 +130,17 @@ impl<'de> Deserialize<'de> for Assist {
     }
 }
 
-/// What the wheel is set to now.
+/// What the wheel is set to now. A part the mouse doesn't answer is `None`: the Naga V2
+/// Pro (#108) answers scroll acceleration only, its wheel mode is a mechanical switch.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScrollWheel {
-    pub mode: ScrollMode,
+    pub mode: Option<ScrollMode>,
     /// Whether the wheel has precision tactile (the newer mode command).
     pub precision: bool,
     /// Modes the wheel-mode button skips. Only on wheels with precision tactile.
     pub disabled: Vec<ScrollMode>,
-    pub acceleration: Assist,
-    pub smart_reel: Assist,
+    pub acceleration: Option<Assist>,
+    pub smart_reel: Option<Assist>,
 }
 
 /// Modes as text: `none`, or a comma-separated list like `free-spin,precision-tactile`.
@@ -178,19 +179,19 @@ impl Device {
         Ok(())
     }
 
-    /// The scroll wheel's settings. `None` for a device without a mode-switching wheel.
+    /// The scroll wheel's settings. `None` for a device that answers none of them.
     pub fn scroll_wheel(&self) -> Result<Option<ScrollWheel>> {
         if !matches!(self.spec.as_ref().map(|s| s.kind), Some(crate::Kind::Mouse)) {
             return Ok(None);
         }
         let (mode, precision) = match self.scroll_get(cmd::SCROLL_MODE.get()) {
-            Ok(code) => (code, true),
+            Ok(code) => (Some(code), true),
             Err(_) => match self.scroll_get(cmd::SCROLL_MODE_OLD.get()) {
-                Ok(code) => (code, false),
-                Err(_) => return Ok(None),
+                Ok(code) => (Some(code), false),
+                Err(_) => (None, false),
             },
         };
-        let mode = ScrollMode::from_code(mode).unwrap_or(ScrollMode::Tactile);
+        let mode = mode.map(|code| ScrollMode::from_code(code).unwrap_or(ScrollMode::Tactile));
         let disabled = match precision {
             true => match self.scroll_get(cmd::SCROLL_MODES_ENABLED.get()) {
                 Ok(bits) => ScrollMode::ALL.into_iter().filter(|m| bits & m.bit() == 0).collect(),
@@ -199,17 +200,22 @@ impl Device {
             false => Vec::new(),
         };
         let assist = |on: Command, level: Command| {
-            let on = self.scroll_get(on.get()).unwrap_or(0);
+            let on = self.scroll_get(on.get()).ok()?;
             let level = self.scroll_get(level.get()).unwrap_or(2);
-            Assist::from_reply(on, level)
+            Some(Assist::from_reply(on, level))
         };
         let acceleration = assist(cmd::SCROLL_ACCELERATION, cmd::SCROLL_ACCELERATION_LEVEL);
         let smart_reel = assist(cmd::SMART_REEL, cmd::SMART_REEL_LEVEL);
+        if mode.is_none() && acceleration.is_none() && smart_reel.is_none() {
+            return Ok(None);
+        }
         Ok(Some(ScrollWheel { mode, precision, disabled, acceleration, smart_reel }))
     }
 
     fn require_scroll_wheel(&self) -> Result<ScrollWheel> {
-        self.scroll_wheel()?.ok_or_else(|| Error::Unsupported(format!("{} has no scroll wheel modes", self.name())))
+        self.scroll_wheel()?
+            .filter(|w| w.mode.is_some())
+            .ok_or_else(|| Error::Unsupported(format!("{} has no scroll wheel modes", self.name())))
     }
 
     /// Switch the wheel mode. A mode the wheel-mode button skips is put back in its cycle,
@@ -238,8 +244,8 @@ impl Device {
         if disabled.len() > 2 {
             return Err(Error::InvalidArg("at most two modes can be turned off".into()));
         }
-        if disabled.contains(&wheel.mode) {
-            return Err(Error::InvalidArg(format!("the wheel is in {} now: switch to another mode first", wheel.mode)));
+        if let Some(mode) = wheel.mode.filter(|m| disabled.contains(m)) {
+            return Err(Error::InvalidArg(format!("the wheel is in {mode} now: switch to another mode first")));
         }
         self.write_scroll_disabled(disabled)
     }
@@ -297,12 +303,16 @@ impl ScrollSettings {
         if let Some(disabled) = &self.disabled {
             wheel.disabled = disabled.clone();
         }
-        if let Some(mode) = self.mode {
-            wheel.mode = mode;
+        if let Some(mode) = self.mode.filter(|_| wheel.mode.is_some()) {
+            wheel.mode = Some(mode);
             wheel.disabled.retain(|m| *m != mode);
         }
-        wheel.acceleration = self.acceleration.unwrap_or(wheel.acceleration);
-        wheel.smart_reel = self.smart_reel.unwrap_or(wheel.smart_reel);
+        if wheel.acceleration.is_some() {
+            wheel.acceleration = self.acceleration.or(wheel.acceleration);
+        }
+        if wheel.smart_reel.is_some() {
+            wheel.smart_reel = self.smart_reel.or(wheel.smart_reel);
+        }
         wheel
     }
 }
@@ -333,18 +343,23 @@ mod tests {
     fn what_was_sent_wins_over_a_late_read_back() {
         // Read right after switching to free-spin: still tactile, free-spin skipped.
         let read = ScrollWheel {
-            mode: ScrollMode::Tactile,
+            mode: Some(ScrollMode::Tactile),
             precision: true,
             disabled: vec![ScrollMode::FreeSpin],
-            acceleration: Assist::Off,
-            smart_reel: Assist::On(0),
+            acceleration: Some(Assist::Off),
+            smart_reel: Some(Assist::On(0)),
         };
         let sent = ScrollSettings { mode: Some(ScrollMode::FreeSpin), ..Default::default() };
         let shown = sent.overlay(read.clone());
-        assert_eq!(shown.mode, ScrollMode::FreeSpin);
+        assert_eq!(shown.mode, Some(ScrollMode::FreeSpin));
         assert!(shown.disabled.is_empty(), "the mode switched to is back in the cycle");
-        assert_eq!(shown.smart_reel, Assist::On(0), "settings not sent stay as read");
+        assert_eq!(shown.smart_reel, Some(Assist::On(0)), "settings not sent stay as read");
         assert_eq!(ScrollSettings::default().overlay(read.clone()), read);
+        // A part the mouse doesn't have stays out, whatever a profile holds (#108).
+        let accel_only = ScrollWheel { mode: None, precision: false, disabled: vec![], acceleration: Some(Assist::Off), smart_reel: None };
+        let sent = ScrollSettings { mode: Some(ScrollMode::FreeSpin), acceleration: Some(Assist::On(4)), smart_reel: Some(Assist::On(1)), ..Default::default() };
+        let shown = sent.overlay(accel_only);
+        assert_eq!((shown.mode, shown.acceleration, shown.smart_reel), (None, Some(Assist::On(4)), None));
     }
 
     #[test]

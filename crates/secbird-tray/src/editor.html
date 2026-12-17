@@ -791,6 +791,9 @@ const LAYOUT_FIXES = {
       { label: uiText('Media'), row: 0, col: 18, x: num.x, y: 0, w: 2, h: 1 },
       { label: 'Dial', row: 5, col: 20, x: star.x + 1, y: 0, w: 1, h: 1 }];
   },
+  // BlackWidow Chroma (#101): macro keys M1-M5 down the left side, column 0 of rows 1-5.
+  '0203': keys => [...keys.map(k => ({ ...k, x: k.x + 1.25 })),
+    ...[1, 2, 3, 4, 5].map(row => ({ label: 'M' + row, row, col: 0, x: 0, y: row + .25, w: 1, h: 1 }))],
 };
 function knownLayout(m, kind) {
   const shift = (m.first ?? 1) - 1;
@@ -803,8 +806,8 @@ function knownLayout(m, kind) {
         x += w; return k;
       });
     });
-    const fix = dev && LAYOUT_FIXES[dev.pid];
-    return nameKeys(fix ? fix(out) : out);
+    const fix = dev && LAYOUT_FIXES[dev.pid], named = nameKeys(out); // named first: a fix may move keys past the numpad's x
+    return fix ? fix(named) : named;
   }
   const placed = PLACED[m.rows + 'x' + (m.cols - shift) + ':' + kind];
   return placed ? nameKeys(placed.map(([label, row, col, x, y, w, h]) => ({ label, row, col: col + shift, x, y, w, h }))) : null;
@@ -837,13 +840,14 @@ function kbLayout() { return (dev && remembered('kblayout-' + dev.id)) || 'ansi'
 function isoLayout(keys, labels) {
   const bs = keys.find(k => k.label === '\\'); if (!bs) return keys;
   const enter = keys.find(k => k.label === 'Enter' && k.row === bs.row + 1 && k.col === bs.col);
-  const shift = keys.find(k => k.label === 'Shift' && k.row === bs.row + 2 && k.x === 0);
+  const shifts = keys.filter(k => k.label === 'Shift' && k.row === bs.row + 2);
+  const shift = shifts.length && shifts.reduce((a, b) => b.x < a.x ? b : a); // the left one; a macro column may sit before it
   if (!enter || !shift) return keys;
   const out = keys.filter(k => k !== bs && k !== enter && k !== shift)
     .map(k => labels && k.label in labels && k.col < enter.col ? { ...k, label: labels[k.label] } : k); // not the numpad's / and -
   out.push({ ...enter, label: '#', name: 'iso-hash', col: enter.col - 1, w: 1 },
     { ...enter, x: enter.x + 1, y: bs.y, w: enter.w - 1, h: enter.y + enter.h - bs.y },
-    { ...shift, w: 1.25 }, { ...shift, label: labels ? '<' : '\\', name: 'iso-backslash', col: shift.col + 1, x: 1.25, w: 1 });
+    { ...shift, w: 1.25 }, { ...shift, label: labels ? '<' : '\\', name: 'iso-backslash', col: shift.col + 1, x: shift.x + 1.25, w: 1 });
   return out;
 }
 function layout(m, kind) {
@@ -3212,18 +3216,19 @@ function scrollOf(name) {
   return Object.keys(w).length ? w : null;
 }
 function scrollText(w) {
-  const mode = (SCROLL_MODES.find(m => m[0] === w.mode) || [, uiText('As the mouse has it')])[1];
-  const extra = [w.acceleration && w.acceleration !== 'off' && 'acceleration ' + assistText(w.acceleration),
+  // A wheel with no mode command (Naga V2 Pro, #108) shows its acceleration even when off.
+  const noMode = dev.scroll && dev.scroll.mode == null;
+  const mode = noMode ? null : (SCROLL_MODES.find(m => m[0] === w.mode) || [, uiText('As the mouse has it')])[1];
+  const extra = [w.acceleration && (noMode || w.acceleration !== 'off') && 'acceleration ' + assistText(w.acceleration),
     w.smart_reel && w.smart_reel !== 'off' && 'Smart-Reel ' + assistText(w.smart_reel)].filter(Boolean);
-  return [mode, ...extra].join(' · ');
+  return [mode, ...extra].filter(Boolean).join(' · ') || uiText('As the mouse has it');
 }
 async function scrollSend(body, done) {
   try {
     const r = await api('/api/scroll', body);
     dev.scroll = r.scroll;
-    dev.profile.scroll = Object.assign({}, dev.profile.scroll,
-      { mode: r.scroll.mode, acceleration: r.scroll.acceleration, smart_reel: r.scroll.smart_reel },
-      r.scroll.precision ? { disabled: r.scroll.disabled } : {});
+    const kept = Object.fromEntries(['mode', 'acceleration', 'smart_reel'].filter(k => r.scroll[k] != null).map(k => [k, r.scroll[k]]));
+    dev.profile.scroll = Object.assign({}, dev.profile.scroll, kept, r.scroll.precision ? { disabled: r.scroll.disabled } : {});
     refreshCell('scroll');
     toast(done + uiText(' · saved to ') + dev.active);
   } catch (err) { toast(err.message, true); }
@@ -3247,7 +3252,7 @@ function scrollEditor(box) {
     await scrollSend({ scroll_mode: v }, uiText`Wheel: ${text.toLowerCase()}`);
     draw(); t.disabled = false;
   } }, el('div', {}, el('span', { className: 'tv', textContent: text }), el('span', { className: 'tl', textContent: sub })))));
-  box.append(el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('Wheel mode') }), grid));
+  if (w.mode != null) box.append(el('div', { className: 'edgroup' }, el('h3', { textContent: uiText('Wheel mode') }), grid));
   if (w.precision) {
     skips.append(el('h3', { textContent: uiText('Skipped by the wheel-mode button') }), ...modes.map(([v, text]) => {
       const input = el('input', { type: 'checkbox', className: 'switch', id: 'sk-' + v, dataset: { v }, onchange: async e => {
@@ -3262,6 +3267,7 @@ function scrollEditor(box) {
     box.append(skips);
   }
   const assist = (field, title, note) => {
+    if (dev.scroll[field] == null) return; // the mouse doesn't answer it
     const level = assistLevel(dev.scroll[field]);
     const on = el('input', { type: 'checkbox', className: 'switch', id: 'as-' + field, checked: level != null });
     const range = el('input', { type: 'range', min: 0, max: 4, step: 1, value: level ?? 2, disabled: level == null, ariaLabel: title + ' level' });

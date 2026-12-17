@@ -1444,7 +1444,9 @@ unsafe fn register_hid_notifications(hwnd: HWND) {
     RegisterDeviceNotificationW(hwnd, &filter as *const _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE);
 }
 
-/// True when a device-change notification names a Razer (VID 1532) interface.
+/// True when a device-change notification names a Razer interface: VID 1532 over USB, or
+/// over Bluetooth, where the path reads `VID&00021532_PID&...` (BLE: `VID&021532_PID&...`) and
+/// some keyboards report vendor 068E instead (#106).
 unsafe fn is_razer(lparam: LPARAM) -> bool {
     let hdr = lparam as *const DEV_BROADCAST_HDR;
     if hdr.is_null() || (*hdr).dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE {
@@ -1457,7 +1459,12 @@ unsafe fn is_razer(lparam: LPARAM) -> bool {
         len += 1;
     }
     let name = String::from_utf16_lossy(std::slice::from_raw_parts(name_ptr, len));
-    name.to_ascii_uppercase().contains("VID_1532")
+    razer_path(&name)
+}
+
+fn razer_path(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.contains("VID_1532") || name.contains("1532_PID&") || name.contains("068E_PID&")
 }
 
 
@@ -1513,5 +1520,19 @@ unsafe fn load_icon() -> HICON {
         LoadIconW(null_mut(), IDI_APPLICATION)
     } else {
         icon as HICON
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::razer_path;
+
+    #[test]
+    fn plug_in_paths_over_usb_and_bluetooth() {
+        assert!(razer_path(r"\?\HID#VID_1532&PID_0099&MI_00#7&1"));
+        assert!(razer_path(r"\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&00021532_PID&008e&Col01#8&2"));
+        assert!(razer_path(r"\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&021532_PID&00e1&Col01#9&3"));
+        assert!(razer_path(r"\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002068e_PID&0291&Col01#a&4"));
+        assert!(!razer_path(r"\?\HID#VID_046D&PID_C52B&MI_00#7&1"));
     }
 }

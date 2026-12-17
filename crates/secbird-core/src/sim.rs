@@ -606,6 +606,10 @@ impl SimState {
                 }
                 ok(vec![])
             }
+            c if c == cmd::LED_BRIGHTNESS.get() => match known(self, a[1]) {
+                true => ok(vec![a[0], a[1], self.brightness.get(&a[1]).copied().unwrap_or(255)]),
+                false => (Failed, vec![]),
+            },
             cmd::LED_STATE | cmd::LED_RGB | cmd::LED_EFFECT | cmd::LED_BRIGHTNESS if !known(self, a[1]) => {
                 (Failed, vec![])
             }
@@ -1282,18 +1286,18 @@ mod tests {
         let sim = Sim::naga();
         let dev = open(&sim, NAGA_PID);
         let wheel = dev.scroll_wheel().unwrap().unwrap();
-        assert_eq!((wheel.mode, wheel.precision), (ScrollMode::Tactile, true));
+        assert_eq!((wheel.mode, wheel.precision), (Some(ScrollMode::Tactile), true));
         assert!(wheel.disabled.is_empty());
-        assert_eq!((wheel.acceleration, wheel.smart_reel), (Assist::Off, Assist::Off));
+        assert_eq!((wheel.acceleration, wheel.smart_reel), (Some(Assist::Off), Some(Assist::Off)));
 
         dev.set_scroll_mode(ScrollMode::PrecisionTactile).unwrap();
         dev.set_scroll_acceleration(Assist::On(4)).unwrap();
         dev.set_smart_reel(Assist::On(0)).unwrap();
         dev.set_scroll_disabled(&[ScrollMode::FreeSpin]).unwrap();
         let wheel = dev.scroll_wheel().unwrap().unwrap();
-        assert_eq!(wheel.mode, ScrollMode::PrecisionTactile);
+        assert_eq!(wheel.mode, Some(ScrollMode::PrecisionTactile));
         assert_eq!(wheel.disabled, [ScrollMode::FreeSpin]);
-        assert_eq!((wheel.acceleration, wheel.smart_reel), (Assist::On(4), Assist::On(0)));
+        assert_eq!((wheel.acceleration, wheel.smart_reel), (Some(Assist::On(4)), Some(Assist::On(0))));
         // Live store and the saved slot both get it; the mask leaves free-spin out.
         let scroll = |c: Command, store| sim.state().scroll[&(c.class, c.id, store)];
         assert_eq!((scroll(cmd::SCROLL_MODES_ENABLED, 0), scroll(cmd::SCROLL_MODES_ENABLED, 1)), (5, 5));
@@ -1324,7 +1328,7 @@ mod tests {
         let failed: Vec<_> = p.apply(&dev).into_iter().filter(|a| a.result.is_err()).map(|a| a.setting).collect();
         assert!(failed.is_empty(), "{failed:?}");
         let wheel = dev.scroll_wheel().unwrap().unwrap();
-        assert_eq!((wheel.mode, wheel.disabled), (ScrollMode::Tactile, vec![ScrollMode::PrecisionTactile]));
+        assert_eq!((wheel.mode, wheel.disabled), (Some(ScrollMode::Tactile), vec![ScrollMode::PrecisionTactile]));
     }
 
     #[test]
@@ -1344,9 +1348,26 @@ mod tests {
         dev.set_smart_reel(Assist::On(2)).unwrap();
         dev.set_scroll_acceleration(Assist::On(4)).unwrap();
         let wheel = dev.scroll_wheel().unwrap().unwrap();
-        assert!(matches!(wheel.smart_reel, Assist::On(_)) && matches!(wheel.acceleration, Assist::On(_)));
+        assert!(matches!(wheel.smart_reel, Some(Assist::On(_))) && matches!(wheel.acceleration, Some(Assist::On(_))));
         dev.set_smart_reel(Assist::Off).unwrap();
-        assert_eq!(dev.scroll_wheel().unwrap().unwrap().smart_reel, Assist::Off);
+        assert_eq!(dev.scroll_wheel().unwrap().unwrap().smart_reel, Some(Assist::Off));
+    }
+
+    #[test]
+    fn acceleration_alone_is_a_scroll_wheel() {
+        use crate::{Assist, ScrollMode};
+        // Naga V2 Pro (#108): 02:96 answers; mode (02:B0, 02:94) and Smart-Reel don't.
+        let sim = Sim::mouse();
+        for store in [0, 1] {
+            sim.state().scroll.insert((cmd::SCROLL_ACCELERATION.class, cmd::SCROLL_ACCELERATION.id, store), 0);
+        }
+        let dev = open(&sim, MOUSE_PID);
+        let wheel = dev.scroll_wheel().unwrap().unwrap();
+        assert_eq!((wheel.mode, wheel.acceleration, wheel.smart_reel), (None, Some(Assist::Off), None));
+        dev.set_scroll_acceleration(Assist::On(2)).unwrap();
+        assert!(matches!(dev.scroll_wheel().unwrap().unwrap().acceleration, Some(Assist::On(_))));
+        assert!(dev.set_scroll_mode(ScrollMode::FreeSpin).is_err());
+        assert!(dev.set_scroll_disabled(&[]).is_err());
     }
 
     #[test]
