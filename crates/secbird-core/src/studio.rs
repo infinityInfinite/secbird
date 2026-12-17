@@ -835,12 +835,20 @@ impl Device {
     pub fn stream(&self, canvas: &Canvas, frame: &[Rgb], before: Option<&[Rgb]>) -> Result<()> {
         if let Some((rows, cols)) = canvas.grid {
             let cols = cols as usize;
+            let mut changed = false;
             for row in 0..rows as usize {
                 let colors = &frame[row * cols..(row + 1) * cols];
                 if before.is_some_and(|b| b.len() == frame.len() && &b[row * cols..(row + 1) * cols] == colors) {
                     continue;
                 }
                 self.stream_row(row as u8, colors)?;
+                changed = true;
+            }
+            // The older commands only fill a buffer; the keyboard shows it when the
+            // custom-frame effect is sent again, as openrazer does every frame. Without it
+            // the BlackWidow Chroma stayed on the first frame (#101).
+            if changed && self.lighting() == Lighting::Standard {
+                self.send_only(cmd::GRID_EFFECT, 2, &[cmd::GRID_CUSTOM_FRAME, cmd::VARSTORE])?;
             }
             return Ok(());
         }
@@ -1180,6 +1188,23 @@ mod tests {
         let b = render(&s, &canvas, 1.0, &Inputs::default());
         dev.stream(&canvas, &b, Some(&a)).unwrap();
         assert!(sim.state().log.len() > before);
+    }
+
+    #[test]
+    fn older_keyboards_show_each_streamed_frame() {
+        use crate::sim::{Sim, OLD_KEYBOARD_PID};
+        let sim = Sim::old_keyboard();
+        let dev = sim.open(OLD_KEYBOARD_PID, Sim::spec_for(OLD_KEYBOARD_PID)).unwrap();
+        let canvas = Canvas::for_device(&dev, &[]);
+        assert!(canvas.grid.is_some());
+        let a = vec![RED; canvas.pixels.len()];
+        let b = vec![BLUE; canvas.pixels.len()];
+        dev.start_stream(&canvas, &a).unwrap();
+        sim.state().grid_effect.clear();
+        dev.stream(&canvas, &a, Some(&a)).unwrap();
+        assert!(sim.state().grid_effect.is_empty(), "nothing changed, nothing sent");
+        dev.stream(&canvas, &b, Some(&a)).unwrap();
+        assert_eq!(sim.state().grid_effect, [cmd::GRID_CUSTOM_FRAME, cmd::VARSTORE], "the new frame is shown");
     }
 
     #[test]

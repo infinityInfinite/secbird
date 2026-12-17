@@ -57,6 +57,10 @@ pub struct DeviceReport {
     pub dock: Vec<Probe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dock_leds: Vec<u8>,
+    /// LED ids that answered the older brightness GET (`03:83`), for devices on the older
+    /// lighting commands and for any device with no `0F:84` zones (#101). `None`: not asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older_leds: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -179,10 +183,7 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
     for info in infos {
         let pid = info.product_id();
         let features = crate::transport::feature_reports(api, info.path());
-        // A headset only answers on its vendor collection; its other interfaces would
-        // open as Protocol 2.5 and fail.
-        let audio = !crate::headset::is_headset(pid) || (info.usage_page() == 0xFF14 && info.usage() == 1);
-        let dev = audio
+        let dev = crate::device::matches_control_collection(info)
             .then(|| crate::device::open_interface(api, info.path(), pid, info.interface_number(), &TXID_CANDIDATES, db.spec(pid)))
             .flatten();
         interfaces.push(Interface {
@@ -190,8 +191,8 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
             interface: info.interface_number(),
             usage_page: format!("{:04X}", info.usage_page()),
             usage: format!("{:04X}", info.usage()),
-            txid: dev.as_ref().map(|d| format!("{:02X}", d.txid)),
-            report_id: dev.as_ref().map(|d| d.report_id()),
+            txid: dev.as_ref().filter(|d| d.pid != crate::blackshark::PID).map(|d| format!("{:02X}", d.txid)),
+            report_id: dev.as_ref().map(|d| if d.pid == crate::blackshark::PID { 0xFF } else { d.report_id() }),
             features,
         });
         // One full probe per product, from the first interface that answers.
@@ -213,6 +214,40 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
 
 /// Send every read-only probe to one device.
 pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
+    if dev.pid == crate::blackshark::PID {
+        let (status, reply) = match dev.blackshark_status() {
+            Ok(status) if status.connected => {
+                let mut reply = status.battery.map(|percent| format!("{percent}% battery")).unwrap_or_default();
+                if let Some(charge) = status.charge {
+                    if !reply.is_empty() {
+                        reply.push_str(", ");
+                    }
+                    reply.push_str(charge.as_str());
+                }
+                if reply.is_empty() {
+                    reply.push_str("battery unavailable");
+                }
+                ("connected".to_string(), reply)
+            }
+            Ok(_) => ("disconnected".to_string(), String::new()),
+            Err(error) => (error.to_string(), String::new()),
+        };
+        return DeviceReport {
+            pid: format!("{:04X}", dev.pid),
+            name: dev.name(),
+            in_database: dev.spec.is_some(),
+            simulated,
+            interface: dev.interface,
+            txid: String::new(),
+            serial: String::new(),
+            probes: vec![Probe { name: "headset status", command: "Feature FF GET".into(), status, reply }],
+            leds: Vec::new(),
+            report_id: 0xFF,
+            dock: Vec::new(),
+            dock_leds: Vec::new(),
+            older_leds: None,
+        };
+    }
     if crate::headset::is_headset(dev.pid) {
         let mut probes: Vec<Probe> = [("battery", crate::headset::BATTERY), ("charging", crate::headset::CHARGING)]
             .into_iter()
@@ -244,6 +279,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             report_id: 0,
             dock: Vec::new(),
             dock_leds: Vec::new(),
+            older_leds: None,
         };
     }
     let laptop = dev.spec.as_ref().is_none_or(|s| s.kind == crate::Kind::Laptop);
@@ -276,6 +312,10 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             .collect()
     };
     let leds = leds_at(dev.txid);
+    let older = dev.spec.as_ref().is_some_and(|s| matches!(s.lighting, crate::db::Lighting::Standard | crate::db::Lighting::MouseExtended));
+    let older_leds = (older || leds.is_empty()).then(|| {
+        LED_IDS.filter(|&led| dev.transact(cmd::LED_BRIGHTNESS.get(), 3, &[cmd::VARSTORE, led, 0]).is_ok()).collect()
+    });
     let dock_txid = dev.is_mouse_dock() && dev.txid != DOCK_TXID;
     let dock = if dock_txid { DOCK_PROBES.iter().map(|p| run(DOCK_TXID, p)).collect() } else { Vec::new() };
     let dock_leds = if dock_txid { leds_at(DOCK_TXID) } else { Vec::new() };
@@ -297,6 +337,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
         leds,
         dock,
         dock_leds,
+        older_leds,
     }
 }
 
@@ -357,7 +398,9 @@ impl std::fmt::Display for Report {
                 (false, false) => "NOT in database",
             };
             writeln!(f, "\nDevice {} {} ({known})", d.pid, d.name)?;
-            if d.txid.is_empty() {
+            if d.pid == "0528" {
+                writeln!(f, "  interface {}, feature report FF (wireless receiver)", d.interface)?;
+            } else if d.txid.is_empty() {
                 writeln!(f, "  interface {}, no serial (it answers its own HID audio reports)", d.interface)?;
             } else {
                 let id = if d.report_id != 0 { format!(", report id {}", d.report_id) } else { String::new() };
@@ -369,6 +412,11 @@ impl std::fmt::Display for Report {
             let leds: Vec<String> = d.leds.iter().map(|l| l.to_string()).collect();
             let leds = if leds.is_empty() { "none".to_string() } else { leds.join(", ") };
             writeln!(f, "  {:<26} 0F:84  {leds}", "lighting zones (LED ids)")?;
+            if let Some(older) = &d.older_leds {
+                let leds: Vec<String> = older.iter().map(|l| l.to_string()).collect();
+                let leds = if leds.is_empty() { "none".to_string() } else { leds.join(", ") };
+                writeln!(f, "  {:<26} 03:83  {leds}", "older lighting (LED ids)")?;
+            }
             if !d.dock.is_empty() {
                 writeln!(f, "  The dock itself (txid {DOCK_TXID:02X}):")?;
                 for p in &d.dock {
@@ -389,7 +437,7 @@ impl std::fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Sim, KEYBOARD_PID, MOUSE_PID, WIRELESS_MOUSE_PID};
+    use crate::sim::{Sim, KEYBOARD_PID, MOUSE_PID, OLD_KEYBOARD_PID, WIRELESS_MOUSE_PID};
 
     fn report_for(sim: &Sim, pid: u16) -> DeviceReport {
         probe(&sim.open(pid, Sim::spec_for(pid)).unwrap(), true)
@@ -416,6 +464,10 @@ mod tests {
         assert_eq!(w.txid, "3F");
         let k = report_for(&Sim::keyboard(), KEYBOARD_PID);
         assert_eq!(k.leds, [5]);
+        assert_eq!(k.older_leds, None);
+        // A keyboard on the older lighting commands is asked them too (#101).
+        let old = report_for(&Sim::old_keyboard(), OLD_KEYBOARD_PID);
+        assert_eq!(old.older_leds.as_deref(), Some(&[4, 5][..]));
         assert_eq!(status(&k, "dpi"), "NotSupported");
     }
 
