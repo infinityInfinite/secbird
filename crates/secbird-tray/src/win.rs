@@ -1069,7 +1069,7 @@ impl App {
             engine
                 .devices()
                 .iter()
-                .filter_map(|d| d.firmware_version().ok().map(|v| (d.key(), engine.label(d), d.pid, v)))
+                .filter_map(|d| d.firmware_version().ok().map(|v| (d.key(), engine.label(d), d.model, v)))
                 .collect()
         };
         if devices.is_empty() {
