@@ -185,8 +185,9 @@ struct App {
     studio_ms: u32,
     /// Known wireless devices that are plugged in but not answering.
     asleep: Vec<Sleeper>,
-    /// Wireless keyboards that woke and are sent their profile again on [`TIMER_WAKE`].
-    woken: Vec<String>,
+    /// Receivers (USB product id) that reported a device back from sleep: their wireless
+    /// keyboards are sent their profile again on [`TIMER_WAKE`].
+    woken: Vec<u16>,
     /// Input from a device that is asleep started a search; no watching until it is over, or
     /// every key typed meanwhile would start it again.
     input_woke: bool,
@@ -805,12 +806,13 @@ impl App {
     /// Send the profile that applies now to the wireless keyboards that woke with the
     /// on-board one. `last` is the final try, which is the one that is logged.
     fn reapply_after_wake(&mut self, last: bool) {
-        let keys = if last { std::mem::take(&mut self.woken) } else { self.woken.clone() };
+        let pids = if last { std::mem::take(&mut self.woken) } else { self.woken.clone() };
+        let settings = TraySettings::load();
+        let mut engine = self.engine();
+        let keys: Vec<String> = pids.iter().flat_map(|&pid| engine.wireless_keyboards_on(pid)).collect();
         if keys.is_empty() {
             return;
         }
-        let settings = TraySettings::load();
-        let mut engine = self.engine();
         // The window in front decides which profile that is, as after a focus change.
         if !settings.auto_switch_off {
             engine.set_foreground(apps::foreground());
@@ -932,14 +934,13 @@ impl App {
                     }
                 }
                 DeviceEvent::Awake { key } => {
-                    let keys = self.engine().wireless_keyboards_on(&key);
-                    if keys.is_empty() {
+                    // The keyboard may still be listed as asleep now, so which ones are on this
+                    // receiver is looked up at each try, by the receiver's product id.
+                    let Some(pid) = key.get(..4).and_then(|p| u16::from_str_radix(p, 16).ok()) else {
                         continue;
-                    }
-                    for k in keys {
-                        if !self.woken.contains(&k) {
-                            self.woken.push(k);
-                        }
+                    };
+                    if !self.woken.contains(&pid) {
+                        self.woken.push(pid);
                     }
                     WAKE_STEP.store(0, Ordering::Relaxed);
                     unsafe { SetTimer(self.hwnd, TIMER_WAKE, WAKE_DELAYS_MS[0], None) };
