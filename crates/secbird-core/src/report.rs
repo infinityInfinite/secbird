@@ -57,6 +57,10 @@ pub struct DeviceReport {
     pub dock: Vec<Probe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dock_leds: Vec<u8>,
+    /// LED ids that answered the older brightness GET (`03:83`), for devices on the older
+    /// lighting commands and for any device with no `0F:84` zones (#101). `None`: not asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older_leds: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -253,6 +257,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             report_id: 0xFF,
             dock: Vec::new(),
             dock_leds: Vec::new(),
+            older_leds: None,
         };
     }
     if crate::headset::is_headset(dev.pid) {
@@ -286,6 +291,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             report_id: 0,
             dock: Vec::new(),
             dock_leds: Vec::new(),
+            older_leds: None,
         };
     }
     let laptop = dev.spec.as_ref().is_none_or(|s| s.kind == crate::Kind::Laptop);
@@ -318,6 +324,10 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             .collect()
     };
     let leds = leds_at(dev.txid);
+    let older = dev.spec.as_ref().is_some_and(|s| matches!(s.lighting, crate::db::Lighting::Standard | crate::db::Lighting::MouseExtended));
+    let older_leds = (older || leds.is_empty()).then(|| {
+        LED_IDS.filter(|&led| dev.transact(cmd::LED_BRIGHTNESS.get(), 3, &[cmd::VARSTORE, led, 0]).is_ok()).collect()
+    });
     let dock_txid = dev.is_mouse_dock() && dev.txid != DOCK_TXID;
     let dock = if dock_txid { DOCK_PROBES.iter().map(|p| run(DOCK_TXID, p)).collect() } else { Vec::new() };
     let dock_leds = if dock_txid { leds_at(DOCK_TXID) } else { Vec::new() };
@@ -339,6 +349,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
         leds,
         dock,
         dock_leds,
+        older_leds,
     }
 }
 
@@ -413,6 +424,11 @@ impl std::fmt::Display for Report {
             let leds: Vec<String> = d.leds.iter().map(|l| l.to_string()).collect();
             let leds = if leds.is_empty() { "none".to_string() } else { leds.join(", ") };
             writeln!(f, "  {:<26} 0F:84  {leds}", "lighting zones (LED ids)")?;
+            if let Some(older) = &d.older_leds {
+                let leds: Vec<String> = older.iter().map(|l| l.to_string()).collect();
+                let leds = if leds.is_empty() { "none".to_string() } else { leds.join(", ") };
+                writeln!(f, "  {:<26} 03:83  {leds}", "older lighting (LED ids)")?;
+            }
             if !d.dock.is_empty() {
                 writeln!(f, "  The dock itself (txid {DOCK_TXID:02X}):")?;
                 for p in &d.dock {
@@ -433,7 +449,7 @@ impl std::fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Sim, KEYBOARD_PID, MOUSE_PID, WIRELESS_MOUSE_PID};
+    use crate::sim::{Sim, KEYBOARD_PID, MOUSE_PID, OLD_KEYBOARD_PID, WIRELESS_MOUSE_PID};
 
     fn report_for(sim: &Sim, pid: u16) -> DeviceReport {
         probe(&sim.open(pid, Sim::spec_for(pid)).unwrap(), true)
@@ -460,6 +476,10 @@ mod tests {
         assert_eq!(w.txid, "3F");
         let k = report_for(&Sim::keyboard(), KEYBOARD_PID);
         assert_eq!(k.leds, [5]);
+        assert_eq!(k.older_leds, None);
+        // A keyboard on the older lighting commands is asked them too (#101).
+        let old = report_for(&Sim::old_keyboard(), OLD_KEYBOARD_PID);
+        assert_eq!(old.older_leds.as_deref(), Some(&[4, 5][..]));
         assert_eq!(status(&k, "dpi"), "NotSupported");
     }
 

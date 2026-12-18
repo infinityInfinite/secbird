@@ -1092,12 +1092,18 @@ fn scroll_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Er
 }
 
 fn print_scroll_wheel(w: &secbird_core::ScrollWheel) {
-    println!("Scroll mode   {}", w.mode);
+    if let Some(mode) = w.mode {
+        println!("Scroll mode   {mode}");
+    }
     if w.precision {
         println!("Skipped       {}", secbird_core::scroll::modes_text(&w.disabled));
     }
-    println!("Acceleration  {}", w.acceleration);
-    println!("Smart-Reel    {}", w.smart_reel);
+    if let Some(a) = w.acceleration {
+        println!("Acceleration  {a}");
+    }
+    if let Some(a) = w.smart_reel {
+        println!("Smart-Reel    {a}");
+    }
 }
 
 fn print_blackshark_status(dev: &Device) -> Result<(), Error> {
@@ -1180,7 +1186,15 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
             true => String::new(),
             false => format!(", skips {}", secbird_core::scroll::modes_text(&w.disabled)),
         };
-        println!("Scroll    {}{skipped}; acceleration {}, Smart-Reel {}", w.mode, w.acceleration, w.smart_reel);
+        let parts: Vec<String> = [
+            w.mode.map(|m| format!("{m}{skipped}")),
+            w.acceleration.map(|a| format!("acceleration {a}")),
+            w.smart_reel.map(|a| format!("Smart-Reel {a}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        println!("Scroll    {}", parts.join("; "));
     }
     if let Some(spec) = &dev.spec {
         if !spec.leds.is_empty() {
