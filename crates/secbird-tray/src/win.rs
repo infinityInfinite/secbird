@@ -185,6 +185,8 @@ struct App {
     studio_ms: u32,
     /// Known wireless devices that are plugged in but not answering.
     asleep: Vec<Sleeper>,
+    /// Wireless keyboards that woke and are sent their profile again on [`TIMER_WAKE`].
+    woken: Vec<String>,
     /// Input from a device that is asleep started a search; no watching until it is over, or
     /// every key typed meanwhile would start it again.
     input_woke: bool,
@@ -255,8 +257,8 @@ fn now_secs() -> u64 {
 enum DeviceEvent {
     Dpi { key: String, x: u16, y: u16 },
     OnboardProfile(u8),
-    /// The receiver reports a wireless device back from sleep.
-    Awake,
+    /// The receiver that `key` is reached through reports a wireless device back from sleep.
+    Awake { key: String },
 }
 
 /// Listener threads only block on a read, so a small stack is plenty.
@@ -396,6 +398,7 @@ pub fn run() {
                 input: Default::default(),
                 studio_ms: STUDIO_IDLE_MS,
                 asleep: Vec::new(),
+                woken: Vec::new(),
                 input_woke: false,
                 input_wakes_left: INPUT_WAKES,
             })
@@ -799,23 +802,18 @@ impl App {
         self.asleep = asleep;
     }
 
-    /// Send the profile that applies now to the wireless keyboards, which woke with the
+    /// Send the profile that applies now to the wireless keyboards that woke with the
     /// on-board one. `last` is the final try, which is the one that is logged.
     fn reapply_after_wake(&mut self, last: bool) {
+        let keys = if last { std::mem::take(&mut self.woken) } else { self.woken.clone() };
+        if keys.is_empty() {
+            return;
+        }
         let settings = TraySettings::load();
         let mut engine = self.engine();
         // The window in front decides which profile that is, as after a focus change.
         if !settings.auto_switch_off {
             engine.set_foreground(apps::foreground());
-        }
-        let keys: Vec<String> = engine
-            .devices()
-            .iter()
-            .filter(|d| d.spec.as_ref().is_some_and(|s| s.wireless && matches!(s.kind, Kind::Keyboard | Kind::Keypad)))
-            .map(|d| d.key())
-            .collect();
-        if keys.is_empty() {
-            return;
         }
         let reports = engine.apply_woken(&keys);
         if last {
@@ -905,8 +903,10 @@ impl App {
                             y: u16::from_be_bytes([buf[4], buf[5]]),
                         },
                         (3.., 0x05, 0x01) => DeviceEvent::OnboardProfile(buf[2]),
-                        // Kind 9: a device left (2) or came back (3), as seen in the logs.
-                        (3.., 0x05, 0x09) if buf[2] == 3 => DeviceEvent::Awake,
+                        // Kind 9, seen on the DeathStalker V2 Pro's Multi-Dongle (0290) only:
+                        // `05 09 02` when the keyboard goes to sleep, `05 09 03` when it comes
+                        // back, at the same moment as its paired list (00:BF) changes.
+                        (3.., 0x05, 0x09) if buf[2] == 3 => DeviceEvent::Awake { key: key.clone() },
                         _ => continue,
                     };
                     if tx.send(event).is_err() {
@@ -931,7 +931,16 @@ impl App {
                         osd::show(&if x == y { format!("{x} DPI") } else { format!("{x} × {y} DPI") });
                     }
                 }
-                DeviceEvent::Awake => {
+                DeviceEvent::Awake { key } => {
+                    let keys = self.engine().wireless_keyboards_on(&key);
+                    if keys.is_empty() {
+                        continue;
+                    }
+                    for k in keys {
+                        if !self.woken.contains(&k) {
+                            self.woken.push(k);
+                        }
+                    }
                     WAKE_STEP.store(0, Ordering::Relaxed);
                     unsafe { SetTimer(self.hwnd, TIMER_WAKE, WAKE_DELAYS_MS[0], None) };
                 }

@@ -529,6 +529,19 @@ impl Engine {
             .collect()
     }
 
+    /// The wireless keyboards reached through the same receiver as `key`: the ones to send
+    /// their profile again when that receiver reports a device back from sleep.
+    pub fn wireless_keyboards_on(&self, key: &str) -> Vec<String> {
+        let Some(pid) = self.devices.iter().find(|d| d.key() == key).map(|d| d.pid) else {
+            return Vec::new();
+        };
+        self.devices
+            .iter()
+            .filter(|d| d.pid == pid && d.spec.as_ref().is_some_and(|s| s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad)))
+            .map(|d| d.key())
+            .collect()
+    }
+
     /// [`Engine::apply`] for devices that woke and came back with their own colors: while
     /// away, the lights are sent anyway and dimmed again, as they were before the sleep.
     pub fn apply_woken(&mut self, keys: &[String]) -> Vec<ApplyReport> {

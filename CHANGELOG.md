@@ -26,8 +26,9 @@
   profile by hand still warns (#125, thanks Mitch4ever).
 - A wireless keyboard that went to sleep and wakes shows its own on-board colors until the window
   in front changes. The receiver reports when a device comes back; the tray now sends the profile
-  that applies to the window in front (a game's, else the default one) again, several times while the
-  keyboard is still waking.
+  that applies to the window in front (a game's, else the default one) again to the keyboards on
+  that receiver, several times while the keyboard is still waking. Seen on the DeathStalker V2 Pro's
+  Multi-Dongle.
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).
