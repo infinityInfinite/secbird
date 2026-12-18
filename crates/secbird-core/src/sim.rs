@@ -909,25 +909,52 @@ pub const PRESETS: [&str; 25] = [
 
 fn open_blackshark(db: &crate::db::Db, power: Option<(u8, u8)>) -> Option<Device> {
     let pid = crate::blackshark::PID;
-    Device::open(Box::new(BlackSharkSim { power }), pid, crate::blackshark::INTERFACE,
+    let sim = BlackSharkSim { power, settings: Mutex::new((false, 900)), auto_off_reply: Mutex::new(false) };
+    Device::open(Box::new(sim), pid, crate::blackshark::INTERFACE,
         c"sim:blackshark-v2-pro".into(), &[], db.get(pid).cloned())
 }
 
 struct BlackSharkSim {
     power: Option<(u8, u8)>,
+    settings: Mutex<(bool, u16)>,
+    auto_off_reply: Mutex<bool>,
 }
 
 impl Transport for BlackSharkSim {
     fn send_feature_report(&self, data: &[u8]) -> Result<()> {
-        // The hardware-verified GET is the only command this receiver accepts here.
-        let query = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 5];
+        // Accept only the captured feature reports, including the zero padding.
+        let battery = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 5];
+        let auto_off_read = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 0x41];
+        let auto_off_write = [0xFF, 0x0A, 0, 0xFF, 4, 0x12, 0xF1, 5, 0x41];
         assert_eq!(data.len(), 64);
-        assert!(data.starts_with(&query) && data[query.len()..].iter().all(|&b| b == 0));
+        if data.starts_with(&auto_off_write) {
+            assert!(data[9] <= 1 && data[12..].iter().all(|&b| b == 0));
+            assert!(self.power.is_some(), "writes need a live headset reply before sending");
+            let seconds = u16::from_le_bytes([data[10], data[11]]);
+            let mut settings = self.settings.lock().unwrap();
+            if data[9] == 0 {
+                assert_eq!(seconds, settings.1, "disabling preserves the stored timeout");
+            } else {
+                assert!([900, 1800, 3600].contains(&seconds));
+            }
+            *settings = (data[9] == 1, seconds);
+        } else {
+            assert!((data.starts_with(&battery) || data.starts_with(&auto_off_read))
+                && data[9..].iter().all(|&b| b == 0));
+            *self.auto_off_reply.lock().unwrap() = data.starts_with(&auto_off_read);
+        }
         Ok(())
     }
 
     fn get_feature_report(&self, data: &mut [u8]) -> Result<usize> {
         assert_eq!((data.len(), data[0]), (64, 0xFF));
+        if *self.auto_off_reply.lock().unwrap() && self.power.is_some() {
+            let (enabled, seconds) = *self.settings.lock().unwrap();
+            data[..9].copy_from_slice(&[0xFF, 0x0C, 5, 0xFE, 0x12, 4, 0x1F, 5, 0x41]);
+            data[9] = u8::from(enabled);
+            data[10..12].copy_from_slice(&seconds.to_le_bytes());
+            return Ok(data.len());
+        }
         // The offline reply retains the old payload. The status header is the only difference.
         let mut reply = [0xFF, 0x0F, 5, 0xFE, 0x12, 4, 0x1F, 8, 5, 3, 5, 0x09, 0x0F, 0x18, 80];
         if let Some((state, level)) = self.power {
@@ -1287,9 +1314,12 @@ mod tests {
         assert!(off.audio_read("mic-mute").is_err());
         assert!(off.transact_as(0xFF, crate::commands::SERIAL.get(), 0, &[]).is_err());
         let report = crate::report::probe(&off, true);
-        assert_eq!(report.probes.len(), 1);
+        assert_eq!(report.probes.len(), 2);
         assert_eq!(report.probes[0].status, "disconnected");
         assert!(report.probes[0].reply.is_empty());
+        assert_eq!(report.probes[1].status, "headset disconnected");
+        assert!(off.audio_read("auto-off").is_err());
+        assert!(off.audio_set("auto-off", &[15]).is_err());
     }
 
     #[test]
@@ -1299,7 +1329,7 @@ mod tests {
         let charging = open_blackshark(&db, Some((0x09, 80))).unwrap();
         assert!(charging.charging().unwrap());
         let report = crate::report::probe(&charging, true);
-        assert_eq!(report.probes.len(), 1);
+        assert_eq!(report.probes.len(), 2);
         assert_eq!(report.probes[0].reply, "charging");
         assert_eq!(charging.battery().unwrap(), None);
 
@@ -1314,6 +1344,21 @@ mod tests {
         assert_eq!(status.charge, None);
         assert_eq!(status.battery, Some(80));
         assert!(unknown.charging().is_err());
+    }
+
+    #[test]
+    fn blackshark_v2_pro_auto_off_reads_writes_and_refreshes_the_editor_cache() {
+        let db = crate::db::Db::builtin().unwrap();
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert_eq!(dev.audio_cached().0["auto-off"], vec![0]);
+        assert!(dev.audio_set("auto-off", &[45]).is_err());
+        assert!(dev.audio_set("sidetone", &[50]).is_err());
+        for minutes in [15, 30, 60, 0] {
+            dev.audio_set("auto-off", &[minutes]).unwrap();
+            assert_eq!(dev.audio_cached().0["auto-off"], vec![minutes]);
+        }
+        let report = crate::report::probe(&dev, true);
+        assert_eq!(report.probes[1].reply, "off");
     }
 
     #[test]
