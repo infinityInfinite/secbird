@@ -1165,11 +1165,12 @@ function sections() {
     { key: 'fans', label: uiText('Fans') },
     { key: 'temps', label: uiText('Temperatures') },
   ].filter(Boolean) });
-  if (dev.kind === 'headset' && (Object.keys(dev.audio || {}).length || Object.keys(dev.audio_errors || {}).length)) {
+  if (dev.kind === 'headset' && (dev.windows_mic || Object.keys(dev.audio || {}).length || Object.keys(dev.audio_errors || {}).length)) {
     const has = (...names) => names.some(n => (dev.audio && dev.audio[n]) || (dev.audio_errors && dev.audio_errors[n]));
     s.push({ id: 'audio', name: uiText('Audio'), rows: [
       has('eq-0', 'eq-preset') && { key: 'audio:eq', label: uiText('Speaker EQ') },
       has('mic-eq', 'mic-preset', 'mic-mute') && { key: 'audio:mic', label: uiText('Microphone') },
+      dev.windows_mic && { key: 'audio:windows-mic', label: uiText('Windows microphone') },
       has('anc') && { key: 'audio:anc', label: uiText('Noise cancelling') },
       has('bass-boost', 'dialog-enhance', 'thx-spatial') && { key: 'audio:thx', label: uiText('THX') },
       has('sidetone') && { key: 'audio:sidetone', label: uiText('Sidetone') },
@@ -1217,7 +1218,8 @@ function railSummary(s) {
     if (!sl) return uiText('When idle: ') + DIMMING[dev.dimming].toLowerCase();
     return sl.auto === false ? uiText('Never sleeps') : uiText('Sleeps after ') + sl.minutes + uiText(' min');
   }
-  if (s.id === 'audio') return s.rows.length === 1 ? s.rows[0].label : uiText('EQ, mic, noise cancelling');
+  if (s.id === 'audio') return s.rows.length === 1 ? s.rows[0].label
+    : dev.windows_mic ? s.rows.map(r => r.label).join(' · ') : uiText('EQ, mic, noise cancelling');
   if (s.id === 'perf') return powerText(dev.power) + ' · ' + uiText('beta');
   if (s.id === 'profile') { const a = p.apps || []; return a.length ? a.join(', ') : uiText('No games yet'); }
   if (s.id === 'device') return dev.firmware ? uiText('Firmware ') + dev.firmware : (KINDS[dev.kind] || uiText('Device'));
@@ -1687,6 +1689,10 @@ function cellView(key, name) {
     return [m.macros.length ? `${plural(m.macros.length, 'macro')} <small>· ${esc(uiText('every profile'))}</small>` : `<span class="unset">${esc(uiText('None yet'))}</span>`];
   }
   if (key === 'loading') return ['<span class="unset">…</span>'];
+  if (key === 'audio:windows-mic') {
+    const mic = dev.windows_mic;
+    return [mic.muted ? esc(uiText('Muted')) : mic.level + '%'];
+  }
   if (key.startsWith('audio:')) return [audioSummary(key.slice(6), active ? dev.audio || {} : p.audio || {})];
   if (key === 'apps') { const a = p.apps || []; return [a.length ? esc(a.join(', ')) : `<span class="unset">${esc(uiText('No games yet'))}</span>`]; }
   if (key === 'device') return [esc(dev.firmware ? uiText('Firmware ') + dev.firmware : KINDS[dev.kind] || uiText('Device'))];
@@ -1949,6 +1955,32 @@ function audioEditor(host, part) {
           el('span', { className: 'note', textContent: uiText('Now playing: ') + audioSlots()[playing] }))
         : el('p', { className: 'note', textContent: uiText('The headset plays this slot.') })));
     box.append(group(uiText`${audioSlots()[editing]} equalizer`, chart('eq-' + editing, audioValue('eq-' + editing), false)));
+  } else if (part === 'windows-mic') {
+    const target = dev, mic = target.windows_mic;
+    const levelLabel = uiText('Input level');
+    const saveMic = async (change, control) => {
+      const inputs = box.querySelectorAll('input');
+      inputs.forEach(input => { input.disabled = true; });
+      try {
+        const r = await api('/api/windows-mic', { id: target.id, ...change });
+        target.windows_mic = r.windows_mic;
+      } catch (e) { toast(e.message, true); }
+      if (dev === target && sel === 'audio:windows-mic') {
+        renderWork();
+        $(control)?.focus({ preventScroll: true });
+      } else {
+        inputs.forEach(input => { input.disabled = false; });
+        if (dev === target) refreshCell('audio:windows-mic');
+      }
+    };
+    const level = slider(levelLabel, 0, 100, mic.level, v => v + '%',
+      v => saveMic({ mic_level: v }, 'windowsMicLevel'));
+    level.querySelector('input').id = 'windowsMicLevel';
+    const muted = el('input', { type: 'checkbox', className: 'switch', id: 'windowsMicMute', checked: mic.muted,
+      onchange: e => saveMic({ mic_muted: e.target.checked }, 'windowsMicMute') });
+    box.append(group(levelLabel, level), group(null,
+      el('div', { className: 'row' }, muted, el('label', { htmlFor: muted.id, textContent: uiText('Mute in Windows') })),
+      el('p', { className: 'note', textContent: uiText('Windows applies these settings to apps using this microphone. They apply across all Secbird profiles.') })));
   } else if (part === 'mic') {
     if (audio['mic-preset']) box.append(group(uiText('Preset'), choices(uiText('Microphone EQ preset'), MIC_PRESETS.map(([v, t]) => [v, t]), audio['mic-preset'][0], v => save('mic-preset', [v]))));
     else if (failed('mic-preset')) box.append(failed('mic-preset'));

@@ -10,6 +10,8 @@ mod engine;
 #[cfg(windows)]
 mod input;
 #[cfg(windows)]
+mod mic;
+#[cfg(windows)]
 mod osd;
 #[cfg(windows)]
 mod server;

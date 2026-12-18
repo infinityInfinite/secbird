@@ -31,6 +31,8 @@
   the THX service on hardware. The effects were also confirmed in listening tests on a working
   microphone. The microphone EQ bypass polarity was corrected after independent frequency
   measurements matched the -12 dB cut only with the bypass set to 0.
+- BlackShark V2 Pro (2020, `0528`): adjust the Windows microphone input level and software mute
+  in the editor. The settings apply across all profiles and use the receiver's capture endpoint.
 - BlackWidow V4 Tenkeyless HyperSpeed Low-Profile (`02D2`, on its HyperSpeed dongle): lighting,
   battery, polling rate and key remaps (#133). The Cobra Pro gets its underglow zone (#133).
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on

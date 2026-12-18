@@ -61,19 +61,19 @@ fn spawn(senses: Arc<Mutex<Senses>>, body: fn(&AtomicBool, &Mutex<Senses>)) -> W
 
 // --- Sound: IAudioMeterInformation on the default output, through raw COM vtables ---
 
-const CLSID_MM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C4579291692E);
-const IID_IMM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xA95664D2_9614_4F35_A746_DE8DB63617E6);
+pub(crate) const CLSID_MM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xBCDE0395_E52F_467C_8E3D_C4579291692E);
+pub(crate) const IID_IMM_DEVICE_ENUMERATOR: GUID = GUID::from_u128(0xA95664D2_9614_4F35_A746_DE8DB63617E6);
 const IID_IAUDIO_METER_INFORMATION: GUID = GUID::from_u128(0xC02216F6_8C67_4B5B_9D00_D008E73E0064);
 const E_RENDER: i32 = 0;
 const E_CONSOLE: i32 = 0;
 
 /// The function at `index` in a COM object's vtable.
-unsafe fn method(obj: *mut c_void, index: usize) -> *const c_void {
+pub(crate) unsafe fn method(obj: *mut c_void, index: usize) -> *const c_void {
     let vtbl = *(obj as *const *const *const c_void);
     *vtbl.add(index)
 }
 
-unsafe fn release(obj: *mut c_void) {
+pub(crate) unsafe fn release(obj: *mut c_void) {
     if !obj.is_null() {
         let f: unsafe extern "system" fn(*mut c_void) -> u32 = std::mem::transmute(method(obj, 2));
         f(obj);
