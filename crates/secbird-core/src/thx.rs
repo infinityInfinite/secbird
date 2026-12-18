@@ -47,6 +47,7 @@ pub const SETTINGS: &[(&str, &str, u8)] = &[
     ("bass-boost", "bass boost", 15), ("dialog-enhance", "dialog enhancement", 17), ("normalize", "sound normalization", 19),
     ("mic-eq", "microphone EQ", 23), ("mic-normalize", "microphone normalization", 25),
     ("mic-noise", "microphone noise reduction", 25), ("mic-clarity", "vocal clarity", 25),
+    ("mic-gate", "microphone voice gate", 25),
 ];
 
 /// A numbered setting of the service.
@@ -65,6 +66,13 @@ pub enum Param {
 /// measurement: a -12 dB cut at 1-4 kHz took effect at 0, and disappeared at 1.
 /// Synapse also uses 0 for both flat and shaped curves.
 const MIC_EQ_BYPASS: Param = Param::Mic(8);
+
+// Synapse on a physical 1532:0528 (Windows 11): voice gate uses Mic(2) for
+// enable and Mic(3) for the threshold. Slider positions 1 through 5 were
+// captured individually: -60, -50, -40, -30 and -20 dB.
+const MIC_GATE_ON: Param = Param::Mic(2);
+const MIC_GATE_LEVEL: Param = Param::Mic(3);
+const GATE_THRESHOLDS: [f32; 5] = [-60.0, -50.0, -40.0, -30.0, -20.0];
 
 /// Settings that are a switch and a strength from 0 to 100, read and written as
 /// `[on, strength]` like the V3 Pro's `anc`: the switch, whether 1 means off, the strength.
@@ -146,6 +154,16 @@ pub fn read(thx: &dyn Backend, name: &str) -> Result<Vec<i16>> {
         // A bypassed EQ sounds flat even if the driver holds a shaped curve.
         "mic-eq" if thx.param(MIC_EQ_BYPASS)? != 0.0 => Ok(vec![0; 10]),
         "mic-eq" => Ok(whole_db(thx.mic_gains()?)),
+        "mic-gate" => {
+            let on = thx.param(MIC_GATE_ON)?;
+            let threshold = thx.param(MIC_GATE_LEVEL)?;
+            if !(-60.0..=-20.0).contains(&threshold) {
+                return Err(Error::Unsupported("The THX voice gate has an unsupported threshold.".into()));
+            }
+            // Older saved settings can be between Synapse's five positions.
+            let stage = ((threshold + 60.0) / 10.0).round() as i16 + 1;
+            Ok(vec![i16::from(on != 0.0), stage])
+        },
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
             if thx.mode()? == mode {
@@ -185,6 +203,19 @@ pub fn write(thx: &dyn Backend, name: &str, values: &[i16]) -> Result<()> {
             kept(thx.switch(name)? == (v == 1))
         }
         ("thx-spatial" | "bass-boost" | "dialog-enhance", _) => Err(Error::InvalidArg(format!("'{name}' is 1 (on) or 0 (off)"))),
+        ("mic-gate", &[on @ (0 | 1), stage @ 1..=5]) => {
+            let threshold = GATE_THRESHOLDS[stage as usize - 1];
+            // Disable before changing the threshold, or configure the threshold before enabling.
+            if on == 0 {
+                thx.set_param(MIC_GATE_ON, 0.0)?;
+                thx.set_param(MIC_GATE_LEVEL, threshold)?;
+            } else {
+                thx.set_param(MIC_GATE_LEVEL, threshold)?;
+                thx.set_param(MIC_GATE_ON, 1.0)?;
+            }
+            kept(thx.param(MIC_GATE_LEVEL)? == threshold && thx.param(MIC_GATE_ON)? == f32::from(on))
+        }
+        ("mic-gate", _) => Err(Error::InvalidArg("'mic-gate' takes 1 (on) or 0 (off), then a threshold stage from 1 to 5".into())),
         ("mic-eq", _) => {
             let gains = merge(values, &thx.mic_gains()?)?;
             thx.set_mic_gains(&gains)?;
@@ -436,7 +467,8 @@ pub mod sim {
             curves[0] = (game, vec![3.0; 31]);
             curves[5] = (voice.clone(), voice);
             // The test PC's values: leveling bypassed at strength 55, mic effects off.
-            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0), (Param::Mic(6), 0.0), (Param::Mic(7), 55.0), (MIC_EQ_BYPASS, 0.0),
+            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0), (MIC_GATE_ON, 0.0), (MIC_GATE_LEVEL, -58.0),
+                (Param::Mic(6), 0.0), (Param::Mic(7), 55.0), (MIC_EQ_BYPASS, 0.0),
                 (Param::Mic(10), 0.0), (Param::Mic(11), 55.0), (Param::Mic(14), 0.0), (Param::Mic(15), 55.0)].into();
             Service(Mutex::new(State { mode: 0, mode_changes: 0, curves, switches: [false; 3], mic: vec![0.0; 10], params }))
         }
@@ -529,6 +561,26 @@ mod tests {
         for (name, values) in [("bass-boost", &[2][..]), ("dialog-enhance", &[][..]), ("normalize", &[1][..]), ("normalize", &[1, 101][..])] {
             assert!(write(&thx, name, values).is_err(), "{name} {values:?}");
         }
+    }
+
+    #[test]
+    fn voice_gate_uses_the_five_confirmed_thresholds() {
+        let thx = sim::Service::default();
+        assert_eq!(read(&thx, "mic-gate").unwrap(), [0, 1]);
+        for (i, threshold) in GATE_THRESHOLDS.iter().enumerate() {
+            let stage = i as i16 + 1;
+            write(&thx, "mic-gate", &[1, stage]).unwrap();
+            assert_eq!(thx.param(MIC_GATE_LEVEL).unwrap(), *threshold);
+            assert_eq!(read(&thx, "mic-gate").unwrap(), [1, stage]);
+            write(&thx, "mic-gate", &[0, stage]).unwrap();
+            assert_eq!(read(&thx, "mic-gate").unwrap(), [0, stage]);
+        }
+        for values in [vec![2, 1], vec![1, 0], vec![1, 6], vec![1]] {
+            assert!(write(&thx, "mic-gate", &values).is_err());
+        }
+        assert_eq!(read(&thx, "mic-gate").unwrap(), [0, 5]);
+        thx.set_param(MIC_GATE_LEVEL, 430.0).unwrap();
+        assert!(read(&thx, "mic-gate").is_err());
     }
 
     #[test]

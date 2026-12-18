@@ -1169,7 +1169,7 @@ function sections() {
     const has = (...names) => names.some(n => (dev.audio && dev.audio[n]) || (dev.audio_errors && dev.audio_errors[n]));
     s.push({ id: 'audio', name: uiText('Audio'), rows: [
       has('eq-0', 'eq-preset') && { key: 'audio:eq', label: uiText('Speaker EQ') },
-      has('mic-eq', 'mic-preset', 'mic-mute') && { key: 'audio:mic', label: uiText('Microphone') },
+      has('mic-eq', 'mic-preset', 'mic-mute', 'mic-gate') && { key: 'audio:mic', label: uiText('Microphone') },
       dev.windows_mic && { key: 'audio:windows-mic', label: uiText('Windows microphone') },
       has('anc') && { key: 'audio:anc', label: uiText('Noise cancelling') },
       has('bass-boost', 'dialog-enhance', 'thx-spatial') && { key: 'audio:thx', label: uiText('THX') },
@@ -1781,7 +1781,7 @@ const MIC_EFFECTS = [['mic-normalize', uiText('Volume normalization')], ['mic-no
 const AUDIO_LABELS = { anc: uiText('Noise cancelling'), 'eq-preset': uiText('Active EQ slot'), 'mic-preset': uiText('Microphone preset'),
   'mic-eq': uiText('Microphone EQ'), 'bass-boost': uiText('Bass boost'), 'dialog-enhance': uiText('Dialog enhancement'),
   'thx-spatial': uiText('THX Spatial Audio'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Microphone mute'),
-  normalize: uiText('Sound normalization'), ...Object.fromEntries(MIC_EFFECTS) };
+  normalize: uiText('Sound normalization'), 'mic-gate': uiText('Voice gate'), ...Object.fromEntries(MIC_EFFECTS) };
 const audioLabel = name => name !== 'eq-preset' && name.startsWith('eq-') ? uiText('Speaker EQ') : (AUDIO_LABELS[name] || name);
 const audioValue = name => dev.audio && dev.audio[name];
 const audioError = name => dev.audio_errors && dev.audio_errors[name];
@@ -1805,7 +1805,7 @@ function audioSummary(part, a) {
     // Without presets (THX), the curve itself.
     const bands = !a['mic-preset'] && a['mic-eq'], flat = bands && bands.every(v => !v);
     const shown = preset ? esc(preset[1]) : bands ? eqCurve(bands) + (flat ? uiText('Flat') : '') : unset(uiText('Custom'));
-    return shown + (muted ? ' · ' + unset(uiText('muted')) : '');
+    return shown + (a['mic-gate']?.[0] ? ' · ' + esc(uiText('Voice gate')) : '') + (muted ? ' · ' + unset(uiText('muted')) : '');
   }
   if (part === 'anc') {
     if (!a.anc) return unset(uiText('Not read'));
@@ -1832,7 +1832,7 @@ function audioEditor(host, part) {
       const r = await api('/api/audio', { name, values });
       Object.assign(dev, r.device);
       renderWork();
-      toast(uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
+      toast(name === 'mic-gate' ? uiText('Saved to ') + dev.active : uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
     } catch (e) { toast(e.message, true); renderWork(); }
   };
   const choices = (label, list, current, pick) => {
@@ -1984,6 +1984,14 @@ function audioEditor(host, part) {
   } else if (part === 'mic') {
     if (audio['mic-preset']) box.append(group(uiText('Preset'), choices(uiText('Microphone EQ preset'), MIC_PRESETS.map(([v, t]) => [v, t]), audio['mic-preset'][0], v => save('mic-preset', [v]))));
     else if (failed('mic-preset')) box.append(failed('mic-preset'));
+    if (audio['mic-gate']) {
+      const [enabled, stage] = audio['mic-gate'];
+      const on = el('input', { type: 'checkbox', className: 'switch', id: 'micGate', checked: !!enabled,
+        onchange: e => save('mic-gate', [e.target.checked ? 1 : 0, stage]) });
+      box.append(group(null, el('div', { className: 'row' }, on, el('label', { htmlFor: 'micGate', textContent: uiText('Voice gate') })),
+        enabled ? slider(uiText('Voice gate threshold'), 1, 5, stage, v => v + ' / 5', v => save('mic-gate', [1, v])) : null,
+        el('p', { className: 'note', textContent: uiText('A lower threshold lets quieter sounds through. A higher threshold blocks more background noise.') })));
+    } else if (failed('mic-gate')) box.append(failed('mic-gate'));
     box.append(group(uiText('Microphone equalizer'), chart('mic-eq', audioValue('mic-eq'), true)));
     switches(MIC_EFFECTS);
     if (audio['mic-mute']) box.append(group(uiText('Mute'), el('div', { className: 'audio-readonly', role: 'status' },

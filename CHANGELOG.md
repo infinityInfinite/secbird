@@ -31,6 +31,9 @@
   the THX service on hardware. The effects were also confirmed in listening tests on a working
   microphone. The microphone EQ bypass polarity was corrected after independent frequency
   measurements matched the -12 dB cut only with the bypass set to 0.
+- BlackShark V2 Pro (2020, `0528`), Windows: microphone voice gate with five threshold levels
+  through the THX service. All five levels were independently read back on the physical headset,
+  and the gate's effect on recorded speech was verified without Synapse.
 - BlackShark V2 Pro (2020, `0528`): adjust the Windows microphone input level and software mute
   in the editor. The settings apply across all profiles and use the receiver's capture endpoint.
 - BlackWidow V4 Tenkeyless HyperSpeed Low-Profile (`02D2`, on its HyperSpeed dongle): lighting,
