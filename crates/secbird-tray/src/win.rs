@@ -258,8 +258,8 @@ fn now_secs() -> u64 {
 enum DeviceEvent {
     Dpi { key: String, x: u16, y: u16 },
     OnboardProfile(u8),
-    /// The receiver that `key` is reached through reports a wireless device back from sleep.
-    Awake { key: String },
+    /// The receiver with this USB product id reports a wireless device back from sleep.
+    Awake { pid: u16 },
 }
 
 /// Listener threads only block on a read, so a small stack is plenty.
@@ -884,7 +884,7 @@ impl App {
     /// something: no polling, nothing runs in between.
     fn start_listeners(&self) {
         let paths = self.engine().event_paths();
-        for (key, path) in paths {
+        for (key, pid, path) in paths {
             if !self.listening.lock().unwrap_or_else(|p| p.into_inner()).insert(path.clone()) {
                 continue;
             }
@@ -908,7 +908,7 @@ impl App {
                         // Kind 9, seen on the DeathStalker V2 Pro's Multi-Dongle (0290) only:
                         // `05 09 02` when the keyboard goes to sleep, `05 09 03` when it comes
                         // back, at the same moment as its paired list (00:BF) changes.
-                        (3.., 0x05, 0x09) if buf[2] == 3 => DeviceEvent::Awake { key: key.clone() },
+                        (3.., 0x05, 0x09) if buf[2] == 3 => DeviceEvent::Awake { pid },
                         _ => continue,
                     };
                     if tx.send(event).is_err() {
@@ -933,12 +933,9 @@ impl App {
                         osd::show(&if x == y { format!("{x} DPI") } else { format!("{x} × {y} DPI") });
                     }
                 }
-                DeviceEvent::Awake { key } => {
+                DeviceEvent::Awake { pid } => {
                     // The keyboard may still be listed as asleep now, so which ones are on this
-                    // receiver is looked up at each try, by the receiver's product id.
-                    let Some(pid) = key.get(..4).and_then(|p| u16::from_str_radix(p, 16).ok()) else {
-                        continue;
-                    };
+                    // receiver is looked up at each try.
                     if !self.woken.contains(&pid) {
                         self.woken.push(pid);
                     }

@@ -126,7 +126,8 @@ impl Engine {
     /// with its buttons), as (device key, path). On the Basilisk V3 that is interface 1,
     /// collection 5 (usage 0001:0000, 16-byte reports); its sibling with the same usage
     /// stays silent, so listening to both costs nothing.
-    pub fn event_paths(&self) -> Vec<(String, std::ffi::CString)> {
+    /// The event collections to listen on: the device's key, its USB product id and the path.
+    pub fn event_paths(&self) -> Vec<(String, u16, std::ffi::CString)> {
         self.devices
             .iter()
             .flat_map(|dev| {
@@ -138,7 +139,7 @@ impl Engine {
                             && i.usage_page() == 0x0001
                             && i.usage() == 0x0000
                     })
-                    .map(move |i| (dev.key(), i.path().to_owned()))
+                    .map(move |i| (dev.key(), dev.pid, i.path().to_owned()))
             })
             .collect()
     }
