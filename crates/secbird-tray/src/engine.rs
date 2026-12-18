@@ -530,6 +530,13 @@ impl Engine {
             .collect()
     }
 
+    /// A wireless keyboard's receiver, by the device database: worth looking for a keyboard
+    /// that is missing from the list when it reports a device back.
+    pub fn keyboard_receiver(&self, pid: u16) -> bool {
+        let db = Db::load(Some(&config_dir().join("devices.json"))).or_else(|_| Db::builtin()).unwrap_or_default();
+        db.get(pid).is_some_and(|s| s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad))
+    }
+
     /// The wireless keyboards reached through the receiver with this product id: the ones to
     /// send their profile again when it reports a device back from sleep.
     pub fn wireless_keyboards_on(&self, pid: u16) -> Vec<String> {

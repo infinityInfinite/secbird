@@ -811,6 +811,10 @@ impl App {
         let mut engine = self.engine();
         let keys: Vec<String> = pids.iter().flat_map(|&pid| engine.wireless_keyboards_on(pid)).collect();
         if keys.is_empty() {
+            // Not found again yet (see `DeviceEvent::Awake`): look once more before the next try.
+            if !last && pids.iter().any(|&pid| engine.keyboard_receiver(pid)) {
+                unsafe { SetTimer(self.hwnd, TIMER_RESCAN, SETTLE_MS, None) };
+            }
             return;
         }
         // The window in front decides which profile that is, as after a focus change.
@@ -938,6 +942,18 @@ impl App {
                     // receiver is looked up at each try.
                     if !self.woken.contains(&pid) {
                         self.woken.push(pid);
+                    }
+                    // A scan while it slept dropped the keyboard from the list, and when another
+                    // device answers on the same receiver nothing marks it asleep: look for it
+                    // now. The tries below then find it, as it may not act on its first profile.
+                    let missing = {
+                        let engine = self.engine();
+                        engine.wireless_keyboards_on(pid).is_empty() && engine.keyboard_receiver(pid)
+                    };
+                    if missing {
+                        log::append(&format!("receiver {pid:04X}: a device is back, looking for it"));
+                        RETRY_IF_ASLEEP.store(true, Ordering::Relaxed);
+                        unsafe { SetTimer(self.hwnd, TIMER_RESCAN, SETTLE_MS, None) };
                     }
                     WAKE_STEP.store(0, Ordering::Relaxed);
                     unsafe { SetTimer(self.hwnd, TIMER_WAKE, WAKE_DELAYS_MS[0], None) };
