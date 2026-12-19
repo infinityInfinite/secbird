@@ -223,15 +223,17 @@ impl DeviceProfiles {
     }
 
     /// Whether the device has lost profile `name`'s button remaps, as a wireless mouse
-    /// does when it sleeps and wakes (#45). Reads back one remapped button; `false` when
-    /// the profile remaps nothing or the device doesn't answer.
+    /// does when it sleeps and wakes (#45). Reads back the remapped buttons until one
+    /// differs: a single one can't tell, since a remap may match what the saved slot holds
+    /// (a Naga whose grid-1 is `key:1` in both). `false` when the profile remaps nothing or
+    /// the device doesn't answer.
     pub fn buttons_lost(&self, name: &str, dev: &Device) -> bool {
-        let Some((key, action)) = self.profiles.get(name).and_then(|p| p.buttons.iter().next()) else {
-            return false;
-        };
-        let Ok((input, layer)) = crate::buttons::parse_setting_key(key) else { return false };
-        let Ok(want) = action.parse::<crate::buttons::Action>() else { return false };
-        dev.input(input, layer).is_ok_and(|have| have != want)
+        let Some(profile) = self.profiles.get(name) else { return false };
+        profile.buttons.iter().any(|(key, action)| {
+            let Ok((input, layer)) = crate::buttons::parse_setting_key(key) else { return false };
+            let Ok(want) = action.parse::<crate::buttons::Action>() else { return false };
+            dev.input(input, layer).is_ok_and(|have| have != want)
+        })
     }
 
     /// Send only profile `name`'s button remaps (see [`DeviceProfiles::buttons_lost`]).
