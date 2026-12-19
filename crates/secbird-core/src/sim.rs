@@ -1542,6 +1542,26 @@ mod tests {
     }
 
     #[test]
+    fn buttons_lost_in_sleep_are_noticed_when_the_first_remap_matches_the_saved_slot() {
+        use crate::profile::DeviceProfiles;
+        let sim = Sim::mouse();
+        let dev = open(&sim, MOUSE_PID);
+        let mut p = DeviceProfiles::default();
+        // side-back comes first and holds what the saved slot holds anyway; side-forward
+        // is the remap a wake takes away.
+        p.active_mut().buttons.insert("side-back".into(), "back".into());
+        p.active_mut().buttons.insert("side-forward".into(), "key:ctrl+tab".into());
+        assert!(p.apply("Default", &dev).iter().all(|a| a.result.is_ok()));
+        assert!(!p.buttons_lost("Default", &dev));
+        {
+            let mut s = sim.state();
+            let saved: Vec<_> = s.buttons.iter().filter(|(k, _)| k.0 == 1).map(|(k, v)| ((0, k.1, k.2), *v)).collect();
+            s.buttons.extend(saved);
+        }
+        assert!(p.buttons_lost("Default", &dev), "side-back still matches, side-forward is gone");
+    }
+
+    #[test]
     fn dpi_stages_round_trip_and_move_the_mouse() {
         use crate::features::DpiStages;
         let sim = Sim::mouse();

@@ -18,6 +18,10 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A wireless mouse that lost its button remaps in sleep gets them back even when the first
+  remapped button holds what the mouse has saved anyway. The tray read back only that one, so a
+  Naga V2 HyperSpeed whose grid-1 is `key:1` in the profile and in its on-board slot kept the
+  slot's other buttons until the profile was applied again (#45).
 - A keyboard on Bluetooth that reports vendor 068E (the DeathStalker V2 Pro) is listed as
   "DeathStalker V2 Pro (Bluetooth)" (#106, thanks a3k7dotmd). A Bluetooth device that connects
   while the tray is running now shows up right away, not at the next rescan.
