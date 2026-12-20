@@ -411,6 +411,52 @@ impl Engine {
         failed
     }
 
+    /// Devices that keep power while the PC sleeps or is off, and so stay lit: a wireless
+    /// keyboard charging on its cable while it is on its receiver. Seen as two devices with
+    /// one serial (on the cable and on the receiver), or as a wireless one that is charging
+    /// (`charging`, keys from the last battery check: nothing is asked of the devices here).
+    /// On a cable alone, or on the receiver alone, they go dark by themselves.
+    pub fn powered_in_sleep(&self, charging: &[String]) -> Vec<String> {
+        let wireless = |d: &Device| d.spec.as_ref().is_some_and(|s| s.wireless);
+        self.devices
+            .iter()
+            .filter(|d| {
+                let twin = !d.serial.is_empty()
+                    && self.devices.iter().any(|o| o.serial == d.serial && wireless(o) != wireless(d));
+                twin || (wireless(d) && charging.contains(&d.key()))
+            })
+            .map(|d| d.key())
+            .collect()
+    }
+
+    /// The lights of these devices down in `steps` (percent of the saved level), `pause`
+    /// apart, then off; not saved, so they come back with [`Engine::lights_back`]. The
+    /// saved level is read once. Returns the keys of the devices that missed the last step.
+    pub fn power_down(&mut self, keys: &[String], steps: &[u8], pause: Duration) -> Vec<String> {
+        let Ok(mut store) = Self::store() else { return Vec::new() };
+        let zones: Vec<(&Device, u8, u8)> = self
+            .devices
+            .iter()
+            .filter(|d| keys.contains(&d.key()) && !store.for_device(d).lighting_off)
+            .flat_map(|d| d.spec.iter().flat_map(|s| s.leds.iter().map(|l| l.id)).map(move |led| (d, led)))
+            .filter_map(|(d, led)| d.brightness(led).ok().map(|saved| (d, led, saved)))
+            .collect();
+        if zones.is_empty() {
+            return Vec::new();
+        }
+        for &percent in steps {
+            for &(d, led, saved) in &zones {
+                let _ = d.set_brightness_live(led, (saved as u32 * percent as u32 / 100) as u8);
+            }
+            std::thread::sleep(pause);
+        }
+        let mut missed: Vec<String> =
+            zones.iter().filter(|(d, led, _)| d.set_brightness_live(*led, 0).is_err()).map(|(d, _, _)| d.key()).collect();
+        missed.dedup();
+        self.away.get_or_insert(0);
+        missed
+    }
+
     /// The editor's light finder shows one light at a time; don't paint over it. A finder
     /// left open (a closed browser never says) stops pausing after a while.
     pub fn pause_frames(&mut self, pause: bool) {

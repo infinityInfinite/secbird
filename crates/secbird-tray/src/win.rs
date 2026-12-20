@@ -6,13 +6,14 @@ use crate::{apps, osd, server};
 use std::ffi::CString;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use secbird_core::update::Release;
+use secbird_core::blackshark::ChargeState;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
 use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
@@ -103,6 +104,11 @@ const TIMER_WAKE: usize = 11;
 const WAKE_DELAYS_MS: [u32; 4] = [SETTLE_MS, 2_000, 4_000, 8_000];
 static WAKE_STEP: AtomicUsize = AtomicUsize::new(0);
 
+/// The lights go down in these steps (percent of the saved level) when the PC sleeps or shuts
+/// down, this long apart, then off (see [`App::power_down`]).
+const POWER_DOWN_STEPS: [u8; 9] = [90, 80, 70, 60, 50, 40, 30, 20, 10];
+const POWER_DOWN_STEP: Duration = Duration::from_millis(50);
+
 const ID_REAPPLY: u32 = 1;
 const ID_FOLDER: u32 = 2;
 const ID_AUTOSTART: u32 = 3;
@@ -177,6 +183,8 @@ struct App {
     /// The session is locked, or the screen is off: the lights go down if set (#48).
     locked: bool,
     screen_off: bool,
+    /// The PC is going to sleep or shutting down: the lights are off (see [`App::power_down`]).
+    suspended: bool,
     /// Sound level and screen colour for the Audio and Screen effects, while used.
     sensors: crate::sensors::Sensors,
     /// Raw input, while used: key presses for Reactive and Ripple, and the watch for a
@@ -395,6 +403,7 @@ pub fn run() {
                 installs,
                 locked: false,
                 screen_off: false,
+                suspended: false,
                 sensors: Default::default(),
                 input: Default::default(),
                 studio_ms: STUDIO_IDLE_MS,
@@ -500,9 +509,18 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             TRUE as LRESULT
         }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                with_app(|app| app.power_down("shutting down"));
+            }
+            0
+        }
         WM_POWERBROADCAST => {
-            if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
+            if wparam as u32 == PBT_APMSUSPEND {
+                with_app(|app| app.power_down("going to sleep"));
+            } else if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
                 log::append("resumed from sleep");
+                with_app(|app| app.power_up());
                 with_app(|app| app.input_wakes_left = INPUT_WAKES);
                 schedule_rescan(hwnd, true);
                 start_retries(hwnd, false);
@@ -866,8 +884,41 @@ impl App {
         }
     }
 
+    /// If set, the lights of devices that keep power while the PC sleeps or is off go
+    /// down: a wireless keyboard charging on its cable would shine all night. Only those
+    /// (see [`Engine::powered_in_sleep`]), so this is one awake device, quick enough for the
+    /// second or two Windows gives.
+    fn power_down(&mut self, why: &str) {
+        if !TraySettings::load().sleep_lights_off {
+            return;
+        }
+        let started = Instant::now();
+        let charging: Vec<String> = self.batteries.iter().filter(|b| matches!(b.charge, Some(ChargeState::Charging | ChargeState::Full))).map(|b| b.key.clone()).collect();
+        let keys = self.engine().powered_in_sleep(&charging);
+        if keys.is_empty() {
+            return;
+        }
+        self.suspended = true;
+        let mut engine = self.engine();
+        let missed = engine.power_down(&keys, &POWER_DOWN_STEPS, POWER_DOWN_STEP);
+        let missed = if missed.is_empty() { String::new() } else { format!("; not answering: {}", engine.names(&missed)) };
+        log::append(&format!("{why}: lights off on {} ({} ms){missed}", engine.names(&keys), started.elapsed().as_millis()));
+    }
+
+    /// Back from sleep: the lights as the lock and the screen say, as before it.
+    fn power_up(&mut self) {
+        if !std::mem::take(&mut self.suspended) {
+            return;
+        }
+        self.engine().lights_back();
+        self.set_away(self.locked, self.screen_off);
+    }
+
     fn set_away(&mut self, locked: bool, screen_off: bool) {
         (self.locked, self.screen_off) = (locked, screen_off);
+        if self.suspended {
+            return;
+        }
         let percent = TraySettings::load().away_percent().filter(|_| locked || screen_off);
         let mut engine = self.engine();
         match percent {

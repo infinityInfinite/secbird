@@ -51,6 +51,10 @@ pub struct TraySettings {
     /// Don't switch profiles when a program tied to one comes to the front.
     #[serde(default)]
     pub auto_switch_off: bool,
+    /// Lights off while the PC sleeps or is off, on devices that keep power then
+    /// (a wireless keyboard charging on its cable).
+    #[serde(default)]
+    pub sleep_lights_off: bool,
     /// What the lights do while the PC is locked or its screen is off (#48): "dim", "off",
     /// or left as they are when unset.
     #[serde(default, skip_serializing_if = "Option::is_none")]

@@ -3800,7 +3800,10 @@ function renderSettings() {
   // Startup and games
   const startup = group(uiText('Startup and games'),
     row(uiText('Start with Windows'), uiText('Your settings go back on as soon as you sign in. Off means they only apply while Secretarybird is running.'), ...traySwitch('autostart', uiText('Start with Windows'))),
-    row(uiText('Switch profiles with games'), uiText('A profile tied to a program comes up while that program is in front, and goes back after.'), ...traySwitch('auto_switch', uiText('Switch profiles with games'))),
+    row(uiText('Switch profiles with games'), uiText('A profile tied to a program comes up while that program is in front, and goes back after.'), ...traySwitch('auto_switch', uiText('Switch profiles with games'))));
+
+  // Lights
+  const lights = group(uiText('Lights'),
     row(uiText('Lights when away'), uiText('While the PC is locked or its screen is off, the lights dim to a quarter or turn off, and come back when you return. Nothing is saved on the devices.'),
       seg(uiText('Lights when away'), [['', uiText('Leave on')], ['dim', uiText('Dim')], ['off', uiText('Off')]], a.away_lights || '', async v => {
         try {
@@ -3808,7 +3811,8 @@ function renderSettings() {
           toast(v === 'dim' ? uiText('Lights dim when away') : v === 'off' ? uiText('Lights turn off when away') : uiText('Lights stay on when away'));
           renderSettings();
         } catch (e) { toast(e.message, true); }
-      })));
+      })),
+    row(uiText('Lights off when the PC sleeps'), uiText('A wireless keyboard charging on its cable stays powered while the PC sleeps or is off, and stays lit. This fades it out, and the lights come back on wake. Only keyboards with the newer lighting commands.'), ...traySwitch('sleep_lights_off', uiText('Lights off when the PC sleeps'))));
 
   // Notifications and checks
   // Any whole percent: typed (saved on Enter or leaving the box) or stepped with - and +
@@ -3922,7 +3926,7 @@ function renderSettings() {
 
   box.replaceChildren(el('div', { className: 'set-wrap' },
     el('div', { className: 'set-head' }, el('h1', { textContent: uiText('Settings') }), el('p', { textContent: uiText('Changes apply right away. Esc goes back.') })),
-    editor, startup, notes, backup, help));
+    editor, startup, lights, notes, backup, help));
   box.scrollTop = top;
 }
 
