@@ -13,6 +13,8 @@
   is connected, its battery level, and charging or fully charged, using a read-only status query.
   The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
   ZipitoOverkill).
+- BlackWidow V4 Tenkeyless HyperSpeed Low-Profile (`02D2`, on its HyperSpeed dongle): lighting,
+  battery, polling rate and key remaps (#133). The Cobra Pro gets its underglow zone (#133).
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
