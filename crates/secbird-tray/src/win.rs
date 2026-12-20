@@ -96,6 +96,12 @@ const STUDIO_FRAME_MS: u32 = 1000 / secbird_core::studio::FPS;
 const STUDIO_IDLE_MS: u32 = 500;
 /// [`App::follow_sleepers`] again, when the editor's server asked for it at a busy moment.
 const TIMER_SLEEPERS: usize = 9;
+/// A wireless keyboard that woke shows its own on-board colors: its profile is sent again at
+/// each of these delays (ms). The device may take commands without acting on them while it
+/// is still waking, so one answer is not proof.
+const TIMER_WAKE: usize = 11;
+const WAKE_DELAYS_MS: [u32; 4] = [SETTLE_MS, 2_000, 4_000, 8_000];
+static WAKE_STEP: AtomicUsize = AtomicUsize::new(0);
 
 const ID_REAPPLY: u32 = 1;
 const ID_FOLDER: u32 = 2;
@@ -179,6 +185,9 @@ struct App {
     studio_ms: u32,
     /// Known wireless devices that are plugged in but not answering.
     asleep: Vec<Sleeper>,
+    /// Receivers (USB product id) that reported a device back from sleep: their wireless
+    /// keyboards are sent their profile again on [`TIMER_WAKE`].
+    woken: Vec<u16>,
     /// Input from a device that is asleep started a search; no watching until it is over, or
     /// every key typed meanwhile would start it again.
     input_woke: bool,
@@ -249,6 +258,8 @@ fn now_secs() -> u64 {
 enum DeviceEvent {
     Dpi { key: String, x: u16, y: u16 },
     OnboardProfile(u8),
+    /// The receiver with this USB product id reports a wireless device back from sleep.
+    Awake { pid: u16 },
 }
 
 /// Listener threads only block on a read, so a small stack is plenty.
@@ -388,6 +399,7 @@ pub fn run() {
                 input: Default::default(),
                 studio_ms: STUDIO_IDLE_MS,
                 asleep: Vec::new(),
+                woken: Vec::new(),
                 input_woke: false,
                 input_wakes_left: INPUT_WAKES,
             })
@@ -635,6 +647,24 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             // Windows releases the input's buffer here.
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
+        WM_TIMER if wparam == TIMER_WAKE => {
+            KillTimer(hwnd, TIMER_WAKE);
+            let step = WAKE_STEP.load(Ordering::Relaxed);
+            let last = step + 1 >= WAKE_DELAYS_MS.len();
+            match with_app(|app| app.reapply_after_wake(last)) {
+                Some(()) => {
+                    WAKE_STEP.store(step + 1, Ordering::Relaxed);
+                    if let Some(&ms) = WAKE_DELAYS_MS.get(step + 1) {
+                        SetTimer(hwnd, TIMER_WAKE, ms, None);
+                    }
+                }
+                // Busy: this came in during another message. Try it again shortly.
+                None => {
+                    SetTimer(hwnd, TIMER_WAKE, SETTLE_MS, None);
+                }
+            }
+            0
+        }
         WM_TIMER if wparam == TIMER_FOREGROUND => {
             KillTimer(hwnd, TIMER_FOREGROUND);
             if with_app(|app| app.foreground_changed()).is_none() {
@@ -773,6 +803,31 @@ impl App {
         self.asleep = asleep;
     }
 
+    /// Send the profile that applies now to the wireless keyboards that woke with the
+    /// on-board one. `last` is the final try, which is the one that is logged.
+    fn reapply_after_wake(&mut self, last: bool) {
+        let pids = if last { std::mem::take(&mut self.woken) } else { self.woken.clone() };
+        let settings = TraySettings::load();
+        let mut engine = self.engine();
+        let keys: Vec<String> = pids.iter().flat_map(|&pid| engine.wireless_keyboards_on(pid)).collect();
+        if keys.is_empty() {
+            // Not found again yet (see `DeviceEvent::Awake`): look once more before the next try.
+            if !last && pids.iter().any(|&pid| engine.keyboard_receiver(pid)) {
+                unsafe { SetTimer(self.hwnd, TIMER_RESCAN, SETTLE_MS, None) };
+            }
+            return;
+        }
+        // The window in front decides which profile that is, as after a focus change.
+        if !settings.auto_switch_off {
+            engine.set_foreground(apps::foreground());
+        }
+        let reports = engine.apply_woken(&keys);
+        if last {
+            let what: Vec<String> = reports.iter().map(|r| format!("{} -> {}", r.device, r.profile)).collect();
+            log::append(&format!("keyboard woke: {}", what.join(", ")));
+        }
+    }
+
     /// Input from this Razer product arrived. True when it is one that is asleep: it is
     /// awake, so look for it.
     fn woken_by(&mut self, pid: u16) -> bool {
@@ -833,7 +888,7 @@ impl App {
     /// something: no polling, nothing runs in between.
     fn start_listeners(&self) {
         let paths = self.engine().event_paths();
-        for (key, path) in paths {
+        for (key, pid, path) in paths {
             if !self.listening.lock().unwrap_or_else(|p| p.into_inner()).insert(path.clone()) {
                 continue;
             }
@@ -854,6 +909,10 @@ impl App {
                             y: u16::from_be_bytes([buf[4], buf[5]]),
                         },
                         (3.., 0x05, 0x01) => DeviceEvent::OnboardProfile(buf[2]),
+                        // Kind 9, seen on the DeathStalker V2 Pro's Multi-Dongle (0290) only:
+                        // `05 09 02` when the keyboard goes to sleep, `05 09 03` when it comes
+                        // back, at the same moment as its paired list (00:BF) changes.
+                        (3.., 0x05, 0x09) if buf[2] == 3 => DeviceEvent::Awake { pid },
                         _ => continue,
                     };
                     if tx.send(event).is_err() {
@@ -877,6 +936,27 @@ impl App {
                     if !TraySettings::load().popups_off {
                         osd::show(&if x == y { format!("{x} DPI") } else { format!("{x} × {y} DPI") });
                     }
+                }
+                DeviceEvent::Awake { pid } => {
+                    // The keyboard may still be listed as asleep now, so which ones are on this
+                    // receiver is looked up at each try.
+                    if !self.woken.contains(&pid) {
+                        self.woken.push(pid);
+                    }
+                    // A scan while it slept dropped the keyboard from the list, and when another
+                    // device answers on the same receiver nothing marks it asleep: look for it
+                    // now. The tries below then find it, as it may not act on its first profile.
+                    let missing = {
+                        let engine = self.engine();
+                        engine.wireless_keyboards_on(pid).is_empty() && engine.keyboard_receiver(pid)
+                    };
+                    if missing {
+                        log::append(&format!("receiver {pid:04X}: a device is back, looking for it"));
+                        RETRY_IF_ASLEEP.store(true, Ordering::Relaxed);
+                        unsafe { SetTimer(self.hwnd, TIMER_RESCAN, SETTLE_MS, None) };
+                    }
+                    WAKE_STEP.store(0, Ordering::Relaxed);
+                    unsafe { SetTimer(self.hwnd, TIMER_WAKE, WAKE_DELAYS_MS[0], None) };
                 }
                 DeviceEvent::OnboardProfile(n) => {
                     if !TraySettings::load().popups_off {
