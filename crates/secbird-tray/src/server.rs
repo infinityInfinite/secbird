@@ -404,7 +404,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
         let dev = engine
             .devices()
             .iter()
-            .find(|d| d.key() == target || format!("{:04X}", d.pid) == target)
+            .find(|d| d.key() == target || format!("{:04X}", d.model) == target)
             .ok_or_else(|| Error::NotFound(format!("device {target}")))?;
         let mut store = Store::load(&config_dir().join("profiles.json"))?;
         match path {
@@ -562,7 +562,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
             "/api/macros" => macros_json(dev),
             "/api/firmware" => {
                 use secbird_core::firmware::{check, Status};
-                let connected: Vec<u16> = engine.devices().iter().map(|d| d.pid).collect();
+                let connected: Vec<u16> = engine.devices().iter().map(|d| d.model).collect();
                 Ok(match check(dev, &connected)? {
                     Status::UpToDate { current } => json!({ "current": current, "state": "current" }),
                     Status::NoneListed { current } => json!({ "current": current, "state": "none" }),
@@ -866,7 +866,7 @@ fn device_json(dev: &Device) -> Value {
     };
     json!({
         "id": dev.key(),
-        "pid": format!("{:04X}", dev.pid),
+        "pid": format!("{:04X}", dev.model),
         "name": dev.name(),
         "kind": kind,
         "known": spec.is_some(),

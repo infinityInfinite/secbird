@@ -1972,6 +1972,37 @@ mod tests {
     }
 
     #[test]
+    fn a_dock_with_one_mouse_keeps_its_product_id_as_model() {
+        let (_sim, dev, db) = docked_basilisk();
+        let mut units = vec![dev];
+        crate::device::rename_mouse_units(&mut units, &[0x00AB], &db);
+        assert_eq!(units[0].model, 0x00A4);
+        assert_eq!(units[0].key(), "00A4:PM2400000076");
+        assert_eq!(units[0].name(), "Mouse on Mouse Dock Pro");
+    }
+
+    /// A Multi-Dongle carries the DeathStalker's id; a Viper behind it answers on its own txid.
+    fn multi_dongle_unit(serial: &str, txid: u8, dpi: Option<(u16, u16)>) -> Device {
+        let db = crate::db::Db::builtin().unwrap();
+        let mut s = SimState::new(serial);
+        s.txid = txid;
+        s.dpi = dpi;
+        Sim::new(s).open(0x0290, db.get(0x0290).cloned()).expect("simulator answers")
+    }
+
+    #[test]
+    fn multi_dongle_gives_the_mouse_its_own_product_and_leaves_the_keyboard() {
+        let db = crate::db::Db::builtin().unwrap();
+        for connected in [vec![0x00C1, 0x0290], vec![0x00C1]] {
+            let mut units = vec![multi_dongle_unit("KB000000001", 0x9F, None), multi_dongle_unit("MS000000001", 0x1F, Some((800, 800)))];
+            crate::device::rename_mouse_units(&mut units, &connected, &db);
+            assert_eq!(units[0].model, 0x0290, "{connected:?}");
+            assert_eq!(units[1].model, 0x00C1, "{connected:?}");
+            assert_eq!(units[1].name(), "Viper V3 Pro (Wireless)");
+        }
+    }
+
+    #[test]
     fn hyperpolling_dongle_keeps_its_entry_when_no_mouse_is_paired() {
         let (sim, pid) = preset("hyperpolling").unwrap();
         let db = crate::db::Db::builtin().unwrap();

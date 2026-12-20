@@ -292,10 +292,10 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
         if devices.is_empty() {
             return Err(Error::NotFound("no matching Razer device".into()));
         }
-        let connected: Vec<u16> = devices.iter().map(|d| d.pid).collect();
+        let connected: Vec<u16> = devices.iter().map(|d| d.model).collect();
         for dev in &devices {
             let current = dev.firmware_version()?;
-            match status(current, latest_for(dev.pid)?, &connected) {
+            match status(current, latest_for(dev.model)?, &connected) {
                 Status::UpToDate { current } => println!("{}: {current}, up to date", dev.name()),
                 Status::NoneListed { current } => println!("{}: {current} (Razer lists no firmware for it)", dev.name()),
                 Status::Update { current, latest } => {

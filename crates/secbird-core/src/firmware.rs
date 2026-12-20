@@ -113,7 +113,7 @@ pub fn status(current: String, latest: Option<Latest>, connected: &[u16]) -> Sta
 /// Check one device: its firmware, then Razer's manifest. Uses the network.
 pub fn check(dev: &Device, connected: &[u16]) -> Result<Status> {
     let current = dev.firmware_version()?;
-    Ok(status(current, latest_for(dev.pid)?, connected))
+    Ok(status(current, latest_for(dev.model)?, connected))
 }
 
 /// The manifest entry for a product id. Receivers and Bluetooth ids have no manifest of

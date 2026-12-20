@@ -423,7 +423,7 @@ impl Store {
     }
 
     pub fn for_device(&mut self, dev: &crate::Device) -> &mut DeviceProfiles {
-        self.profiles_for(&dev.key(), dev.pid)
+        self.profiles_for(&dev.key(), dev.model)
     }
 
     pub fn device(&mut self, pid: u16) -> &mut DeviceProfiles {

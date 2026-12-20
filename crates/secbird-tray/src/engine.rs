@@ -628,7 +628,7 @@ impl Engine {
 
     /// Menu/tooltip label: the name, plus a serial tail when several units share it.
     pub fn label(&self, dev: &Device) -> String {
-        let twins = self.devices.iter().filter(|d| d.pid == dev.pid).count();
+        let twins = self.devices.iter().filter(|d| d.model == dev.model).count();
         match dev.serial.len() {
             n if twins > 1 && n > 0 => format!("{} ({})", dev.name(), &dev.serial[n.saturating_sub(4)..]),
             _ => dev.name(),
