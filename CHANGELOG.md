@@ -28,6 +28,10 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A button bound to a combination of modifiers, such as `key:ctrl+win`, presses the last one as a
+  key with the others held, the way Synapse writes it. It used to reach the device as modifier
+  bits with no key, which sends no keystroke at all, and both forms read back as the same text so
+  `profile use` kept writing it again (#134).
 - A wireless mouse that lost its button remaps in sleep gets them back even when the first
   remapped button holds what the mouse has saved anyway. The tray read back only that one, so a
   Naga V2 HyperSpeed whose grid-1 is `key:1` in the profile and in its on-board slot kept the

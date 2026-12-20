@@ -1620,6 +1620,19 @@ mod tests {
     }
 
     #[test]
+    fn a_modifier_as_key_bind_reaches_the_mouse_as_a_keystroke() {
+        use crate::buttons::{Action, Layer};
+        let sim = Sim::mouse();
+        let dev = open(&sim, MOUSE_PID);
+        let bind: Action = "key:ctrl+win".parse().unwrap();
+        assert!(dev.set_button(5, Layer::Normal, bind).unwrap());
+        // Ctrl as a modifier bit and left Win as the key (usage 0xE3), the way Synapse writes
+        // this bind: two modifier bits with no key send no keystroke at all.
+        assert_eq!(sim.state().buttons[&(0, 5, 0)], (2, [0x01, 0xE3, 0, 0, 0]));
+        assert_eq!(dev.button(5, Layer::Normal).unwrap(), bind, "and it survives the read back");
+    }
+
+    #[test]
     fn buttons_lost_in_sleep_are_noticed_and_sent_again() {
         use crate::buttons::{Action, Layer};
         use crate::profile::DeviceProfiles;
