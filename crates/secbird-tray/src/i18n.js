@@ -312,7 +312,6 @@
     'THX': 'THX', 'THX Spatial Audio': 'THX 空间音频', 'Dialog enhancement': '对话增强',
     'Reset to THX default': '恢复 THX 默认值',
     'Sound normalization': '声音标准化', 'Volume normalization': '音量标准化', 'Noise reduction': '降噪处理', 'Vocal clarity': '人声清晰度',
-    'New and not yet heard on a working microphone: THX keeps these settings, but nobody has listened yet. If they don’t change how you sound, please tell us.': '新功能，尚未在可用的麦克风上实际试听：THX 会保存这些设置，但还没有人听过效果。如果它们没有改变你的声音，请告诉我们。',
     'Windows applies these with THX on the headset’s sound; Synapse isn’t needed.': '这些设置由 Windows 中的 THX 应用于耳机声音，无需雷云。',
     'Not supported': '不支持',
     'EQ, mic, noise cancelling': '均衡器、麦克风、降噪',

@@ -22,8 +22,9 @@
   Each is read back from the THX service; verified on hardware.
 - BlackShark V2 Pro (2020, `0528`), Windows: the 10-band microphone EQ, and the microphone's
   volume normalization, noise reduction and vocal clarity, each with a strength. Read back from
-  the THX service on hardware; not heard yet (the test headset's microphone doesn't work),
-  which the editor says.
+  the THX service on hardware. The effects were also confirmed in listening tests on a working
+  microphone. The microphone EQ bypass polarity was corrected after independent frequency
+  measurements matched the -12 dB cut only with the bypass set to 0.
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's

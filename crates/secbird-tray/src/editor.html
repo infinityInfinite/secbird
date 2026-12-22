@@ -1947,7 +1947,6 @@ function audioEditor(host, part) {
     else if (failed('mic-preset')) box.append(failed('mic-preset'));
     box.append(group(uiText('Microphone equalizer'), chart('mic-eq', audioValue('mic-eq'), true)));
     switches(MIC_EFFECTS);
-    if (MIC_EFFECTS.some(([n]) => audio[n])) box.append(el('p', { className: 'note', textContent: uiText('New and not yet heard on a working microphone: THX keeps these settings, but nobody has listened yet. If they don’t change how you sound, please tell us.') }));
     if (audio['mic-mute']) box.append(group(uiText('Mute'), el('div', { className: 'audio-readonly', role: 'status' },
       el('span', { className: 'sw' + (audio['mic-mute'][0] ? ' off' : '') }), audio['mic-mute'][0] ? uiText('Muted') : uiText('Not muted')),
       el('p', { className: 'note', textContent: uiText('Set by the switch on the headset; software can’t change it.') })));

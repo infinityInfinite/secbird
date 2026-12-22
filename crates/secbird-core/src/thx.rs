@@ -60,8 +60,11 @@ pub enum Param {
     Mic(u32),
 }
 
-/// The microphone EQ's switch: its bands do nothing while it is off.
-const MIC_EQ_ON: Param = Param::Mic(8);
+/// THXMicAPO's EQ switch is a bypass: 0 applies the bands, 1 bypasses them.
+/// Verified on Windows with a physical 1532:0528 and an independent microphone frequency
+/// measurement: a -12 dB cut at 1-4 kHz took effect at 0, and disappeared at 1.
+/// Synapse also uses 0 for both flat and shaped curves.
+const MIC_EQ_BYPASS: Param = Param::Mic(8);
 
 /// Settings that are a switch and a strength from 0 to 100, read and written as
 /// `[on, strength]` like the V3 Pro's `anc`: the switch, whether 1 means off, the strength.
@@ -140,8 +143,8 @@ pub fn read(thx: &dyn Backend, name: &str) -> Result<Vec<i16>> {
     match name {
         "eq-preset" => Ok(vec![thx.mode()? as i16]),
         "thx-spatial" | "bass-boost" | "dialog-enhance" => Ok(vec![i16::from(thx.switch(name)?)]),
-        // What the microphone hears: flat while the EQ is switched off.
-        "mic-eq" if thx.param(MIC_EQ_ON)? == 0.0 => Ok(vec![0; 10]),
+        // A bypassed EQ sounds flat even if the driver holds a shaped curve.
+        "mic-eq" if thx.param(MIC_EQ_BYPASS)? != 0.0 => Ok(vec![0; 10]),
         "mic-eq" => Ok(whole_db(thx.mic_gains()?)),
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
@@ -185,10 +188,10 @@ pub fn write(thx: &dyn Backend, name: &str, values: &[i16]) -> Result<()> {
         ("mic-eq", _) => {
             let gains = merge(values, &thx.mic_gains()?)?;
             thx.set_mic_gains(&gains)?;
-            // The bands only apply with the EQ switched on; flat, it is switched off.
-            let on = if values.iter().any(|&v| v != 0) { 1.0 } else { 0.0 };
-            thx.set_param(MIC_EQ_ON, on)?;
-            kept(thx.mic_gains()? == gains && thx.param(MIC_EQ_ON)? == on)
+            // Apply shaped curves and bypass a flat EQ.
+            let bypass = if values.iter().any(|&v| v != 0) { 0.0 } else { 1.0 };
+            thx.set_param(MIC_EQ_BYPASS, bypass)?;
+            kept(thx.mic_gains()? == gains && thx.param(MIC_EQ_BYPASS)? == bypass)
         }
         _ => {
             let mode = eq_mode(name).ok_or_else(|| Error::Unsupported(format!("THX has no '{name}' setting")))?;
@@ -433,7 +436,7 @@ pub mod sim {
             curves[0] = (game, vec![3.0; 31]);
             curves[5] = (voice.clone(), voice);
             // The test PC's values: leveling bypassed at strength 55, mic effects off.
-            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0), (Param::Mic(6), 0.0), (Param::Mic(7), 55.0), (MIC_EQ_ON, 0.0),
+            let params = [(Param::Speaker(2), 1.0), (Param::Drc, 55.0), (Param::Mic(6), 0.0), (Param::Mic(7), 55.0), (MIC_EQ_BYPASS, 0.0),
                 (Param::Mic(10), 0.0), (Param::Mic(11), 55.0), (Param::Mic(14), 0.0), (Param::Mic(15), 55.0)].into();
             Service(Mutex::new(State { mode: 0, mode_changes: 0, curves, switches: [false; 3], mic: vec![0.0; 10], params }))
         }
@@ -533,17 +536,18 @@ mod tests {
         let thx = sim::Service::default();
         write(&thx, "mic-eq", &[3, 2, 1, 0, 0, 0, -1, -2, -3, -4]).unwrap();
         assert_eq!(read(&thx, "mic-eq").unwrap(), [3, 2, 1, 0, 0, 0, -1, -2, -3, -4]);
-        assert_eq!(thx.param(MIC_EQ_ON).unwrap(), 1.0, "a shaped mic EQ switches it on");
+        assert_eq!(thx.param(MIC_EQ_BYPASS).unwrap(), 0.0, "a shaped microphone EQ disables bypass");
         write(&thx, "mic-eq", &[0; 10]).unwrap();
-        assert_eq!(thx.param(MIC_EQ_ON).unwrap(), 0.0, "flat switches it off");
-        // Bands under half a dB read as 0 and are kept: flat still switches it off.
+        assert_eq!(thx.param(MIC_EQ_BYPASS).unwrap(), 1.0, "flat enables bypass");
+        // Bands under half a dB read as 0 and are kept: flat still bypasses them.
         thx.set_mic_gains(&[0.4; 10]).unwrap();
-        thx.set_param(MIC_EQ_ON, 1.0).unwrap();
+        thx.set_param(MIC_EQ_BYPASS, 0.0).unwrap();
         write(&thx, "mic-eq", &[0; 10]).unwrap();
-        assert_eq!(thx.param(MIC_EQ_ON).unwrap(), 0.0);
-        // Switched off, the bands don't apply: the EQ reads flat.
+        assert_eq!(thx.param(MIC_EQ_BYPASS).unwrap(), 1.0);
         thx.set_mic_gains(&[5.0; 10]).unwrap();
         assert_eq!(read(&thx, "mic-eq").unwrap(), [0; 10]);
+        thx.set_param(MIC_EQ_BYPASS, 0.0).unwrap();
+        assert_eq!(read(&thx, "mic-eq").unwrap(), [5; 10]);
         write(&thx, "mic-clarity", &[1, 30]).unwrap();
         assert_eq!((read(&thx, "mic-clarity").unwrap(), read(&thx, "mic-noise").unwrap()), (vec![1, 30], vec![0, 55]));
         for (name, values) in [("mic-eq", &[0; 31][..]), ("mic-eq", &[][..]), ("mic-noise", &[2, 50][..]), ("mic-clarity", &[1, 101][..])] {
