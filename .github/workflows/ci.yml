@@ -6,14 +6,14 @@ on:
   pull_request:
 
 jobs:
-  preview:
+  editor:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node --test crates/secbird-tray/src/*.test.cjs
+      - run: node --test crates/secbird-tray/src/*.test.cjs crates/secbird-tray/tests/*.test.cjs
 
   check:
     runs-on: windows-latest

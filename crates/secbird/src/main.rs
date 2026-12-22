@@ -40,9 +40,23 @@ SETTINGS (saved to the active profile):
   dimming [stays-lit|half|quarter|dark]
                             Laptops: what the keyboard backlight does when idle
                             (Synapse's Smart Dimming). Untested on hardware yet
+  power [silent|balanced|performance|custom [CPU GPU]]
+                            Blade laptops (beta): performance mode; custom takes CPU
+                            boost 0-3 and GPU boost 0-2. Saved in the active profile
+  charge-limit [60-100]     Blade laptops (beta): stop charging at this percent; 100
+                            for no limit. Kept by the laptop, not the profile
   gaming [off|win,alt-tab,alt-f4]
                             Keyboards: gaming mode, the keys it blocks (any of win,
                             alt-tab and alt-f4). Untested on hardware yet
+  scroll                    Mice with a HyperScroll wheel: wheel mode, acceleration,
+                            Smart-Reel
+  scroll mode <tactile|free-spin|precision-tactile>
+  scroll acceleration <off|low|medium|high|0-4>
+                            Faster scrolling in free-spin
+  scroll smart-reel <off|low|medium|high|0-4>
+                            Free-spin while the wheel is flicked, notched again when it stops
+  scroll disable <none|MODE[,MODE]>
+                            Modes the wheel-mode button skips (at most two)
   color <zone> <RRGGBB>     Static color for a lighting zone (name or id)
   brightness <zone> <0-100> Brightness for a lighting zone
   off <zone>                Turn a lighting zone off
@@ -51,6 +65,25 @@ SETTINGS (saved to the active profile):
                             starlight:RRGGBB[,RRGGBB]|random[@1-3]
   keys <RRGGBB>             Every key one color (keyboards with per-key lighting)
   sync <RRGGBB>             Same color everywhere (skips devices with lighting control off)
+  audio [SETTING [VALUES...]]
+                            Headset hardware: no arguments lists every setting, one
+                            reads it, more set it (e.g. `audio anc 1 3`)
+
+
+STUDIO (layered lighting drawn on the PC; runs while the tray runs, any device, any effect):
+  studio [list]             The active profile's layers, bottom first
+  studio add <layer>        Add a layer on top, e.g. `studio add ripple:FFFFFF blend=lit`
+  studio set <n> <layer>    Replace layer n
+  studio remove <n>         Delete layer n
+  studio move <n> <m>       Move layer n to place m
+  studio on|off <n>         Turn one layer on or off
+  studio clear              No layers: the device shows its zone colors again
+  studio play [seconds]     Show the layers here, without the tray (default 15 s)
+  Layer: <effect>[:RRGGBB,...] then any of speed=1-10 angle=0-359 size=1-10 density=1-10
+         fade=1-10 reverse blend=normal|lit|add|multiply|max|mask opacity=0-100
+         zones=logo,underglow keys=<cell>,<cell> mode=meter|pulse|stereo name=<text>
+  Effects: static gradient breathing spectrum wave wheel blink reactive ripple starlight
+           fire rain audio screen battery (no colors = rainbow or random)
 
 BUTTONS (mice with on-board button memory; add --hypershift for the HyperShift layer):
   button [list]             Buttons and what they do now
@@ -58,9 +91,15 @@ BUTTONS (mice with on-board button memory; add --hypershift for the HyperShift l
   button <button> reset     Back to its saved setting (Synapse's or the factory one)
   button restore-all        Every remapped button back to its saved setting at once
                             (also puts back a save-to-mouse)
-  button save-to-mouse      Write this profile's remaps into the mouse's on-board slot, so
-                            they work without Secretarybird; the slot's old settings are kept
-  button put-back           Put the slot back to what it held before save-to-mouse
+  button save-to-mouse [--slot N]
+                            Write this profile's remaps into an existing on-board slot
+                            (1-5, default active; create extra slots with `slot new`)
+  button put-back [--slot N]
+                            Put the slot back to what it held before save-to-mouse
+  slot [list]               Hardware on-board profile slots on the device (* = active)
+  slot new <1-5> [name]     Create a hardware on-board profile slot (for the profile button)
+  slot use <1-5>            Switch the active hardware on-board profile slot
+  slot delete <1-5>         Delete a hardware on-board profile slot (cannot delete the last one)
   Actions: left right middle back forward scroll-up scroll-down scroll-left scroll-right
            double-click  key:<combo> (key:a, key:ctrl+shift+f13, key:space)
            turbo:<button or key:..>[@presses-per-second]  (turbo:left@15)
@@ -112,6 +151,7 @@ UPDATES:
 
 OPTIONS:
   -V       Show the version (also --version)
+  -v       Print Protocol 2.5 requests and replies to stderr (also --verbose, SECBIRD_TRACE=1)
   -d ID    Pick by USB product id (0099), serial, or full camera identity from list
 
 Set SECBIRD_SIM=all (or a list: mouse,wireless,keyboard,old-keyboard,naga,cobra,dock,blackwidow,
@@ -131,6 +171,10 @@ fn main() -> ExitCode {
 }
 
 fn run(mut args: Vec<String>) -> Result<(), Error> {
+    if args.iter().any(|a| matches!(a.as_str(), "-v" | "--verbose")) {
+        secbird_core::device::set_trace(true);
+        args.retain(|a| !matches!(a.as_str(), "-v" | "--verbose"));
+    }
     // -d takes a product id (0099), a device key (0099:AB1234C56789012) or a serial.
     let mut selector: Option<String> = None;
     if let Some(i) = args.iter().position(|a| a == "-d") {
@@ -239,7 +283,11 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
         for d in &devices {
             let known = if d.spec.is_some() { "" } else { "  (not in database)" };
             let serial = if d.serial.is_empty() { String::new() } else { format!(", serial {}", d.serial) };
-            println!("{:04X}  {}  [interface {}, txid {:02X}{serial}]{known}", d.pid, d.name(), d.interface, d.txid);
+            if d.pid == secbird_core::blackshark::PID {
+                println!("{:04X}  {}  [wireless receiver, interface {}]{known}", d.pid, d.name(), d.interface);
+            } else {
+                println!("{:04X}  {}  [interface {}, txid {:02X}{serial}]{known}", d.pid, d.name(), d.interface, d.txid);
+            }
         }
         for camera in &cameras {
             println!("{:04X}  {}  [UVC, id {}]{}", camera.pid, camera.name, camera.id,
@@ -248,6 +296,9 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
         for pid in secbird_core::device::unanswered(&api, &devices).into_iter().filter(|p| selects(*p, "", "")) {
             if db.get(pid).is_some_and(|spec| spec.kind == secbird_core::Kind::Webcam) { continue; }
             match db.get(pid) {
+                Some(spec) if secbird_core::headset::is_headset(pid) => {
+                    println!("{pid:04X}  {}  (connected but not answering. Is it switched on? Is Synapse running?)", spec.name)
+                }
                 Some(spec) if spec.lighting == secbird_core::Lighting::Kraken => {
                     println!("{pid:04X}  {}  (connected; its headset protocol isn't supported yet)", spec.name)
                 }
@@ -286,10 +337,10 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
         if devices.is_empty() {
             return Err(Error::NotFound("no matching Razer device".into()));
         }
-        let connected: Vec<u16> = devices.iter().map(|d| d.pid).collect();
+        let connected: Vec<u16> = devices.iter().map(|d| d.model).collect();
         for dev in &devices {
             let current = dev.firmware_version()?;
-            match status(current, latest_for(dev.pid)?, &connected) {
+            match status(current, latest_for(dev.model)?, &connected) {
                 Status::UpToDate { current } => println!("{}: {current}, up to date", dev.name()),
                 Status::NoneListed { current } => println!("{}: {current} (Razer lists no firmware for it)", dev.name()),
                 Status::Update { current, latest } => {
@@ -358,6 +409,35 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
             println!("Lighting control: {}", if store.for_device(dev).lighting_off { "off (RGB left untouched)" } else { "on" });
             Ok(())
         }
+        // Headset hardware settings: no arguments lists them, one reads, more set.
+        "audio" => match rest {
+            [] => {
+                if !secbird_core::headset::is_headset(dev.pid) {
+                    return Err(Error::Unsupported(format!("{} has no headset settings", dev.name())));
+                }
+                for &(key, label, _) in secbird_core::headset::SETTINGS {
+                    match dev.audio_read(key) {
+                        Ok(values) => println!("  {key:<12} {}", values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
+                        Err(e) => println!("  {key:<12} {e}  ({label})"),
+                    }
+                }
+                Ok(())
+            }
+            [name] => {
+                println!("{}", dev.audio_read(name)?.iter().map(i16::to_string).collect::<Vec<_>>().join(" "));
+                Ok(())
+            }
+            [name, values @ ..] => {
+                let values: Vec<i16> = values
+                    .iter()
+                    .map(|v| v.parse().map_err(|_| Error::InvalidArg(format!("'{v}' is not a number"))))
+                    .collect::<Result<_, _>>()?;
+                let confirmed = actions::set_audio(dev, &mut store, name, values)?;
+                println!("Set {name}; the headset now reports {}", confirmed.iter().map(i16::to_string).collect::<Vec<_>>().join(" "));
+                Ok(())
+            }
+        },
+        "battery" if dev.pid == secbird_core::blackshark::PID => print_blackshark_status(dev),
         "battery" => match dev.battery()? {
             None => {
                 println!("Wired device, no battery.");
@@ -445,6 +525,40 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                 Ok(())
             }
         },
+        "power" => match rest.first() {
+            None => {
+                match dev.power()? {
+                    None => println!("Only Blade laptops have performance modes."),
+                    Some(p) => println!("Performance mode: {}", power_text(p)),
+                }
+                Ok(())
+            }
+            Some(mode) => {
+                let text = match rest.get(1..) {
+                    Some([cpu, gpu]) => format!("{mode}:{cpu}:{gpu}"),
+                    Some([]) | None => mode.to_string(),
+                    _ => return Err(Error::InvalidArg("power custom takes two levels: CPU 0-3 and GPU 0-2".into())),
+                };
+                actions::set_power(dev, &mut store, text.parse()?)?;
+                println!("Performance mode: {}", dev.power()?.map_or("?".into(), power_text));
+                Ok(())
+            }
+        },
+        "charge-limit" => match rest.first() {
+            None => {
+                match dev.charge_limit()? {
+                    None => println!("This laptop doesn't report a charge limit."),
+                    Some(p) => println!("Charge limit: {}", limit_text(p)),
+                }
+                Ok(())
+            }
+            Some(v) => {
+                let p: u8 = v.parse().map_err(|_| Error::InvalidArg(format!("'{v}': a percent, 60 to 100")))?;
+                dev.set_charge_limit(p)?;
+                println!("Charge limit: {}", limit_text(p));
+                Ok(())
+            }
+        },
         "gaming" => match rest.first() {
             None => {
                 match dev.game_mode()? {
@@ -460,7 +574,9 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
                 Ok(())
             }
         },
+        "scroll" => scroll_cmd(dev, &mut store, rest),
         "macro" => macro_cmd(dev, &mut store, rest),
+        "slot" => slot_cmd(dev, &mut store, rest),
         "poll" => match rest.first() {
             None => {
                 println!("{} Hz", dev.polling_rate()?);
@@ -505,9 +621,104 @@ Note: Razer Synapse is running ({}). It can overwrite these settings;", synapse.
         }
         "button" => button_cmd(dev, &mut store, rest),
         "key" => key_cmd(dev, &mut store, rest),
+        "studio" => studio_cmd(dev, &mut store, rest),
         "profile" => profile_cmd(dev, &mut store, rest),
         other => Err(Error::InvalidArg(format!("unknown command '{other}' (try --help)"))),
     }
+}
+
+fn studio_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
+    use secbird_core::studio::{render, Canvas, Inputs, Layer, Scene};
+    let sub = rest.first().map(String::as_str).unwrap_or("list");
+    let index = |i: usize, n: usize| -> Result<usize, Error> {
+        let v: usize = rest.get(i).and_then(|v| v.parse().ok()).ok_or_else(|| Error::InvalidArg("which layer? (a number, see `studio list`)".into()))?;
+        if v == 0 || v > n {
+            return Err(Error::InvalidArg(format!("there is no layer {v} (1-{n})")));
+        }
+        Ok(v - 1)
+    };
+    let profiles = store.for_device(dev);
+    let profile_name = profiles.active.clone();
+    let mut scene = profiles.active().studio.clone().unwrap_or_default();
+    let n = scene.layers.len();
+    match sub {
+        "list" => {
+            if scene.layers.is_empty() {
+                println!("{profile_name}: no layers (zone colors are shown)");
+            }
+            for (i, l) in scene.layers.iter().enumerate() {
+                println!("{:2}  {l}", i + 1);
+            }
+            return Ok(());
+        }
+        "play" => {
+            let secs: f32 = rest.get(1).map(|s| s.parse().map_err(|_| Error::InvalidArg(format!("bad seconds '{s}'")))).transpose()?.unwrap_or(15.0);
+            if !scene.is_on() {
+                return Err(Error::InvalidArg("no layers to play (studio add ...)".into()));
+            }
+            let canvas = Canvas::for_device(dev, &store.for_device(dev).layout);
+            let start = std::time::Instant::now();
+            let input = Inputs::default();
+            let mut last: Option<Vec<Rgb>> = None;
+            let (mut frames, mut failed) = (0u32, 0u32);
+            println!("Playing {} layers on {} for {secs} s (key presses, sound and screen need the tray)", n, dev.name());
+            while start.elapsed().as_secs_f32() < secs {
+                let frame = render(&scene, &canvas, start.elapsed().as_secs_f32(), &input);
+                let r = match &last {
+                    None => dev.start_stream(&canvas, &frame),
+                    Some(l) => dev.stream(&canvas, &frame, Some(l)),
+                };
+                match r {
+                    Ok(()) => last = Some(frame),
+                    Err(e) => {
+                        failed += 1;
+                        if last.is_none() {
+                            return Err(e);
+                        }
+                    }
+                }
+                frames += 1;
+                // Keep the pace whatever the USB writes took: the next frame is due at a fixed time.
+                let next = std::time::Duration::from_secs_f32(frames as f32 / secbird_core::studio::FPS as f32);
+                if let Some(wait) = next.checked_sub(start.elapsed()) {
+                    std::thread::sleep(wait);
+                }
+            }
+            println!("{frames} frames, {failed} failed. Putting the lighting back.");
+            dev.show_saved_lighting();
+            let profiles = store.for_device(dev);
+            return report_apply(profiles.apply(&profiles.active, dev));
+        }
+        "add" => scene.layers.push(Layer::parse(&rest[1..])?),
+        "set" => {
+            let i = index(1, n)?;
+            scene.layers[i] = Layer::parse(&rest[2..])?;
+        }
+        "remove" => {
+            let i = index(1, n)?;
+            scene.layers.remove(i);
+        }
+        "move" => {
+            let (from, to) = (index(1, n)?, index(2, n)?);
+            let l = scene.layers.remove(from);
+            scene.layers.insert(to, l);
+        }
+        "on" | "off" => {
+            let i = index(1, n)?;
+            scene.layers[i].enabled = sub == "on";
+        }
+        "clear" => scene = Scene::default(),
+        other => return Err(Error::InvalidArg(format!("unknown studio command '{other}' (try --help)"))),
+    }
+    scene.check()?;
+    let profiles = store.for_device(dev);
+    profiles.active_mut().studio = (!scene.layers.is_empty()).then(|| scene.clone());
+    store.save()?;
+    for (i, l) in scene.layers.iter().enumerate() {
+        println!("{:2}  {l}", i + 1);
+    }
+    println!("Saved to {profile_name}. The tray shows it within a second{}.", if scene.layers.is_empty() { " (zone colors are back)" } else { "" });
+    Ok(())
 }
 
 fn profile_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
@@ -550,8 +761,24 @@ fn profile_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), E
             if let Some(d) = &p.dimming {
                 println!("  dimming    {d}");
             }
+            if let Some(power) = &p.power {
+                println!("  power      {power}");
+            }
             if let Some(g) = &p.game_mode {
                 println!("  gaming     {g}");
+            }
+            let w = &p.scroll;
+            if let Some(m) = w.mode {
+                println!("  scroll     {m}");
+            }
+            if let Some(d) = &w.disabled {
+                println!("  skipped    {}", secbird_core::scroll::modes_text(d));
+            }
+            if let Some(a) = w.acceleration {
+                println!("  accel      {a}");
+            }
+            if let Some(a) = w.smart_reel {
+                println!("  smart-reel {a}");
             }
             for (zone, z) in &p.lighting {
                 let state = match (z.off, z.color) {
@@ -669,10 +896,79 @@ fn macro_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Err
     }
 }
 
+fn slot_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
+    let max = dev.max_onboard_slots();
+    let parse_slot = |s: &str| -> Result<u8, Error> {
+        let n: u8 = s.parse().map_err(|_| Error::InvalidArg(format!("bad slot '{s}': use 1 to {max}")))?;
+        if !(1..=max).contains(&n) {
+            return Err(Error::InvalidArg(format!("on-board slot {n}: use 1 to {max}")));
+        }
+        Ok(n)
+    };
+    let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+    match args.as_slice() {
+        [] | ["list"] => {
+            let slots = dev.onboard_slots()?;
+            let profiles = store.for_device(dev);
+            if slots.is_empty() {
+                println!("No on-board slots reported.");
+                return Ok(());
+            }
+            for s in slots {
+                let mark = if s.active { "*" } else { " " };
+                let name = if s.name.is_empty() { "(unnamed)" } else { &s.name };
+                let saved = profiles
+                    .onboard_save(s.id)
+                    .map(|o| format!("  [saved: {}, {} button(s)]", o.profile, o.buttons.len()))
+                    .unwrap_or_default();
+                println!("  {mark} Slot {}  {name}{saved}", s.id);
+            }
+            Ok(())
+        }
+        ["new", slot, name @ ..] => {
+            let id = parse_slot(slot)?;
+            let label = name.join(" ");
+            let label_opt = (!label.trim().is_empty()).then_some(label.as_str());
+            dev.create_onboard_slot(id, label_opt)?;
+            println!("Created on-board slot {id}{}", label_opt.map(|n| format!(" ({n})")).unwrap_or_default());
+            Ok(())
+        }
+        ["use", slot] => {
+            let id = parse_slot(slot)?;
+            dev.set_active_onboard_slot(id)?;
+            println!("Active on-board slot is now {id}");
+            Ok(())
+        }
+        ["delete", slot] => {
+            let id = parse_slot(slot)?;
+            actions::delete_onboard_slot(dev, store, id)?;
+            println!("Deleted on-board slot {id}");
+            Ok(())
+        }
+        _ => Err(Error::InvalidArg("usage: slot [list] | slot new <1-5> [name] | slot use <1-5> | slot delete <1-5>".into())),
+    }
+}
+
 fn button_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
     use secbird_core::buttons::{button_id, button_label, button_name, Layer};
     let layer = if rest.iter().any(|a| a == "--hypershift") { Layer::HyperShift } else { Layer::Normal };
-    let args: Vec<&str> = rest.iter().map(String::as_str).filter(|a| *a != "--hypershift").collect();
+    let mut slot_arg: Option<u8> = None;
+    let mut args: Vec<&str> = Vec::new();
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == "--hypershift" {
+            i += 1;
+            continue;
+        }
+        if rest[i] == "--slot" {
+            let v = rest.get(i + 1).ok_or_else(|| Error::InvalidArg("--slot needs a number (1-5)".into()))?;
+            slot_arg = Some(v.parse().map_err(|_| Error::InvalidArg(format!("bad slot '{v}'")))?);
+            i += 2;
+            continue;
+        }
+        args.push(rest[i].as_str());
+        i += 1;
+    }
     match args.as_slice() {
         [] | ["list"] => {
             let buttons = dev.buttons();
@@ -695,13 +991,19 @@ fn button_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Er
             Ok(())
         }
         ["save-to-mouse"] => {
-            let slot = actions::save_buttons_to_mouse(dev, store)?;
+            let slot = match slot_arg {
+                Some(s) => actions::save_buttons_to_slot(dev, store, s)?,
+                None => actions::save_buttons_to_mouse(dev, store)?,
+            };
             let n = store.for_device(dev).active().buttons.len();
-            println!("Saved {n} remapped button(s) in on-board slot {slot}; `secbird button put-back` undoes it.");
+            println!("Saved {n} remapped button(s) in on-board slot {slot}; `secbird button put-back --slot {slot}` undoes it.");
             Ok(())
         }
         ["put-back"] => {
-            let n = actions::put_back_onboard(dev, store)?;
+            let n = match slot_arg {
+                Some(s) => actions::put_back_slot(dev, store, s)?,
+                None => actions::put_back_onboard(dev, store)?,
+            };
             println!("Put {n} button(s) in the mouse's slot back to what they were.");
             Ok(())
         }
@@ -718,7 +1020,7 @@ fn button_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Er
             println!("{button}{on} now does {action}");
             Ok(())
         }
-        _ => Err(Error::InvalidArg("usage: button [list|restore-all|save-to-mouse|put-back] | button <button> <action|reset> [--hypershift]".into())),
+        _ => Err(Error::InvalidArg("usage: button [list|restore-all|save-to-mouse [--slot N]|put-back [--slot N]] | button <button> <action|reset> [--hypershift]".into())),
     }
 }
 
@@ -813,7 +1115,7 @@ fn dock_test(devices: &[Device], what: Option<&str>) -> Result<(), Error> {
 
 fn report_apply(results: Vec<secbird_core::profile::Applied>) -> Result<(), Error> {
     if results.is_empty() {
-        println!("Nothing to apply: the profile has no recorded settings yet.");
+        println!("Nothing to send: the profile is empty or the device already matches it.");
     }
     let mut failed = 0;
     for r in &results {
@@ -829,6 +1131,28 @@ fn report_apply(results: Vec<secbird_core::profile::Applied>) -> Result<(), Erro
         return Err(Error::Unsupported(format!("{failed} setting(s) could not be applied")));
     }
     Ok(())
+}
+
+fn power_text(p: secbird_core::laptop::Power) -> String {
+    use secbird_core::laptop::PowerMode::*;
+    const CPU: [&str; 4] = ["low", "medium", "high", "boost"];
+    const GPU: [&str; 3] = ["low", "medium", "high"];
+    match (p.mode, p.boost) {
+        (Silent, _) => "Silent".into(),
+        (Balanced, _) => "Balanced".into(),
+        (Performance, _) => "Performance".into(),
+        (Custom, Some((c, g))) => format!(
+            "Custom (CPU {}, GPU {})",
+            CPU.get(c as usize).unwrap_or(&"?"),
+            GPU.get(g as usize).unwrap_or(&"?")
+        ),
+        (Custom, None) => "Custom".into(),
+        (Other(b), _) => format!("set elsewhere (mode {b})"),
+    }
+}
+
+fn limit_text(percent: u8) -> String {
+    if percent == 100 { "none".into() } else { format!("{percent} %") }
 }
 
 fn dimming_text(d: secbird_core::Dimming) -> &'static str {
@@ -852,7 +1176,86 @@ fn game_mode_text(g: secbird_core::GameMode) -> String {
     format!("on, blocks {}", keys.join(", "))
 }
 
+fn scroll_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error> {
+    let args: Vec<&str> = rest.iter().map(String::as_str).collect();
+    // What was just sent, shown over the read-back (the wheel takes a moment to switch).
+    let mut sent = secbird_core::ScrollSettings::default();
+    match args.as_slice() {
+        [] => {}
+        ["mode", m] => {
+            let m = m.parse()?;
+            actions::set_scroll_mode(dev, store, m)?;
+            sent.mode = Some(m);
+        }
+        ["acceleration", a] => {
+            let a = a.parse()?;
+            actions::set_scroll_acceleration(dev, store, a)?;
+            sent.acceleration = Some(a);
+        }
+        ["smart-reel", a] => {
+            let a = a.parse()?;
+            actions::set_smart_reel(dev, store, a)?;
+            sent.smart_reel = Some(a);
+        }
+        ["disable", modes] => {
+            let modes = secbird_core::scroll::parse_modes(modes)?;
+            actions::set_scroll_disabled(dev, store, modes.clone())?;
+            sent.disabled = Some(modes);
+        }
+        _ => return Err(Error::InvalidArg("see `secbird --help` for scroll".into())),
+    }
+    match dev.scroll_wheel()? {
+        None => println!("{} has no scroll wheel settings.", dev.name()),
+        Some(w) => print_scroll_wheel(&sent.overlay(w)),
+    }
+    Ok(())
+}
+
+fn print_scroll_wheel(w: &secbird_core::ScrollWheel) {
+    if let Some(mode) = w.mode {
+        println!("Scroll mode   {mode}");
+    }
+    if w.precision {
+        println!("Skipped       {}", secbird_core::scroll::modes_text(&w.disabled));
+    }
+    if let Some(a) = w.acceleration {
+        println!("Acceleration  {a}");
+    }
+    if let Some(a) = w.smart_reel {
+        println!("Smart-Reel    {a}");
+    }
+}
+
+fn print_blackshark_status(dev: &Device) -> Result<(), Error> {
+    let status = dev.blackshark_status()?;
+    println!("Wireless  {}", if status.connected { "Connected" } else { "Headset disconnected" });
+    match status.battery {
+        Some(percent) => println!("Battery   {percent}%"),
+        None if status.charge != Some(secbird_core::blackshark::ChargeState::Charging) => println!("Battery   Unavailable"),
+        None => {}
+    }
+    if let Some(charge) = status.charge {
+        println!("Charge    {}", charge.as_str());
+    }
+    Ok(())
+}
+
 fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
+    if dev.pid == secbird_core::blackshark::PID {
+        println!("Device    {} ({:04X})", dev.name(), dev.pid);
+        return print_blackshark_status(dev);
+    }
+    if secbird_core::headset::is_headset(dev.pid) {
+        println!("Device    {} ({:04X})", dev.name(), dev.pid);
+        println!("Battery   {}%{}", dev.battery()?.unwrap_or(0), if dev.charging()? { " (charging)" } else { "" });
+        for &(key, label, _) in secbird_core::headset::SETTINGS {
+            match dev.audio_read(key) {
+                Ok(values) => println!("  {key:<12} {}  ({label})", values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
+                Err(e) => println!("  {key:<12} {e}  ({label})"),
+            }
+        }
+        return Ok(());
+    }
     let (major, minor) = dev.firmware()?;
     println!("Device    {} ({:04X})", dev.name(), dev.pid);
     println!("Serial    {}", dev.serial()?);
@@ -880,8 +1283,38 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
     if let Ok(Some(d)) = dev.dimming() {
         println!("Dimming   {}", dimming_text(d));
     }
+    if let Ok(Some(p)) = dev.power() {
+        println!("Power     {}", power_text(p));
+    }
+    if let Ok(Some(p)) = dev.charge_limit() {
+        println!("Charging  limit {}", limit_text(p));
+    }
+    if let Some(s) = dev.laptop_sensors() {
+        let fans: Vec<String> = s.fans.iter().map(|r| format!("{r} rpm")).collect();
+        if !fans.is_empty() {
+            println!("Fans      {}", fans.join(", "));
+        }
+        if let (Some(c), Some(g)) = (s.cpu_temp, s.gpu_temp) {
+            println!("Temps     CPU {c} °C, GPU {g} °C (controller sensors)");
+        }
+    }
     if let Ok(Some(g)) = dev.game_mode() {
         println!("Gaming    {}", game_mode_text(g));
+    }
+    if let Ok(Some(w)) = dev.scroll_wheel() {
+        let skipped = match w.disabled.is_empty() {
+            true => String::new(),
+            false => format!(", skips {}", secbird_core::scroll::modes_text(&w.disabled)),
+        };
+        let parts: Vec<String> = [
+            w.mode.map(|m| format!("{m}{skipped}")),
+            w.acceleration.map(|a| format!("acceleration {a}")),
+            w.smart_reel.map(|a| format!("Smart-Reel {a}")),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        println!("Scroll    {}", parts.join("; "));
     }
     if let Some(spec) = &dev.spec {
         if !spec.leds.is_empty() {
@@ -890,6 +1323,15 @@ fn info(dev: &Device, store: &mut Store) -> Result<(), Error> {
         }
         if let Some(m) = spec.matrix {
             println!("Per-key   {} rows x {} columns", m.rows, m.cols);
+        }
+    }
+    if dev.supports_onboard_slots() {
+        if let Ok((cap, ids)) = dev.onboard_slot_list() {
+            if !ids.is_empty() {
+                let active = dev.active_onboard_slot().unwrap_or(1);
+                let list: Vec<String> = ids.iter().map(u8::to_string).collect();
+                println!("Slots     {} (slot {active} active, max {cap})", list.join(", "));
+            }
         }
     }
     println!("Profile   {}", store.for_device(dev).active);

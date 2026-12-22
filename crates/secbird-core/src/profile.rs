@@ -47,10 +47,17 @@ pub struct Profile {
     /// `dark`), see [`crate::Dimming`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dimming: Option<String>,
+    /// Laptops: performance mode (`silent`, `balanced`, `performance`, `custom:<cpu>:<gpu>`),
+    /// see [`crate::laptop::Power`]. Per profile, so a profile tied to a game can turn it up.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power: Option<String>,
     /// Keyboards: the keys gaming mode blocks (`off`, or like `win,alt-tab`), see
     /// [`crate::GameMode`]. Per profile, so a profile tied to a game can turn it on.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game_mode: Option<String>,
+    /// Mice with a HyperScroll wheel: wheel mode, acceleration, Smart-Reel.
+    #[serde(default, skip_serializing_if = "crate::ScrollSettings::is_empty")]
+    pub scroll: crate::ScrollSettings,
     /// Lighting zone name (or numeric id) -> state.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub lighting: BTreeMap<String, Zone>,
@@ -66,6 +73,14 @@ pub struct Profile {
     /// Buttons not listed keep their saved on-board setting.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub buttons: BTreeMap<String, String>,
+    /// Lighting drawn by the tray in layers ([`crate::studio`]). The zones above stay what the
+    /// device shows by itself when the tray isn't running.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub studio: Option<crate::studio::Scene>,
+    /// Headset hardware settings by name (`anc`, `mic-eq`, `eq-2`, ...), see
+    /// [`crate::headset`]. Written back to the headset when the profile is applied.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub audio: crate::headset::Settings,
 }
 
 /// `C:\Games\CS2.exe`, `cs2` or ` CS2.EXE ` -> `cs2.exe`. Empty when nothing is left.
@@ -81,13 +96,26 @@ pub fn normalize_app(name: &str) -> String {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DeviceProfiles {
     pub active: String,
+    /// The profile that was active before one tied to programs was picked by hand (in the
+    /// editor or the tray menu). When one of those programs leaves the front, the device
+    /// goes back to it instead of staying on the game's profile (#99).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub base: Option<String>,
     pub profiles: BTreeMap<String, Profile>,
     /// Leave this device's lighting to another app, across every profile.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub lighting_off: bool,
-    /// Button remaps written into the mouse's own memory with "Save to mouse".
+    /// Button remaps written into the mouse's own memory with "Save to mouse" (legacy single-slot).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub onboard: Option<OnboardSave>,
+    /// Per-slot backups for multi-slot on-board profile saves (slot 1-5 -> save record).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub onboard_slots: BTreeMap<u8, OnboardSave>,
+    /// Where each key of the per-key grid sits, as the editor draws it, so the tray can run
+    /// waves across the real keyboard and light the key pressed. Empty until the editor
+    /// has shown the board.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub layout: Vec<crate::studio::KeyPos>,
 }
 
 /// A profile's button remaps saved in one of the mouse's on-board slots, so they work
@@ -110,14 +138,60 @@ impl Default for DeviceProfiles {
     fn default() -> Self {
         Self {
             active: DEFAULT_PROFILE.into(),
+            base: None,
             profiles: BTreeMap::from([(DEFAULT_PROFILE.into(), Profile::default())]),
             lighting_off: false,
             onboard: None,
+            onboard_slots: BTreeMap::new(),
+            layout: Vec::new(),
         }
     }
 }
 
 impl DeviceProfiles {
+    /// Ensure a legacy single-slot `onboard` backup is also recorded in `onboard_slots`
+    /// so saving to another slot never overwrites the original slot's backup.
+    pub(crate) fn migrate_legacy_onboard(&mut self) {
+        if let Some(o) = &self.onboard {
+            self.onboard_slots.entry(o.slot).or_insert_with(|| o.clone());
+        }
+    }
+
+    /// Recorded on-board save for `slot` (1-5), checking per-slot saves and the legacy field.
+    pub fn onboard_save(&self, slot: u8) -> Option<&OnboardSave> {
+        self.onboard_slots
+            .get(&slot)
+            .or_else(|| self.onboard.as_ref().filter(|o| o.slot == slot))
+    }
+
+    /// Record an on-board save for `save.slot`, keeping the legacy `onboard` field in sync.
+    pub fn set_onboard_save(&mut self, save: OnboardSave) {
+        self.migrate_legacy_onboard();
+        self.onboard_slots.insert(save.slot, save.clone());
+        self.onboard = Some(save);
+    }
+
+    /// Remove the recorded on-board save for `slot`, returning it if present.
+    pub fn remove_onboard_save(&mut self, slot: u8) -> Option<OnboardSave> {
+        let mut removed = self.onboard_slots.remove(&slot);
+        if self.onboard.as_ref().is_some_and(|o| o.slot == slot) {
+            let legacy = self.onboard.take();
+            if removed.is_none() {
+                removed = legacy;
+            }
+            self.onboard = self.onboard_slots.values().next().cloned();
+        }
+        removed
+    }
+
+    /// All recorded on-board saves across slots (sorted by slot id).
+    pub fn all_onboard_saves(&self) -> Vec<OnboardSave> {
+        let mut map = self.onboard_slots.clone();
+        if let Some(o) = &self.onboard {
+            map.entry(o.slot).or_insert_with(|| o.clone());
+        }
+        map.into_values().collect()
+    }
     pub fn active(&self) -> &Profile {
         &self.profiles[&self.active]
     }
@@ -173,7 +247,11 @@ impl DeviceProfiles {
             return vec![Applied { setting: format!("profile '{name}'"), result: Err(Error::NotFound(name.into())) }];
         };
         let mut out = profile.apply_settings(dev, !self.lighting_off);
-        let saved = self.onboard.iter().flat_map(|o| o.before.keys());
+        let saved = self
+            .onboard_slots
+            .values()
+            .chain(self.onboard.iter())
+            .flat_map(|o| o.before.keys());
         let others: std::collections::BTreeSet<&String> = self
             .profiles
             .values()
@@ -181,33 +259,40 @@ impl DeviceProfiles {
             .chain(saved)
             .filter(|k| !profile.buttons.contains_key(*k))
             .collect();
+        let active_slot = (!others.is_empty()).then(|| dev.saved_slot());
         for key in others {
-            let result = self.reset_button(key, dev);
+            let result = self.reset_button_in_slot(key, dev, active_slot.unwrap_or(1));
             out.push(Applied { setting: format!("{key} back to saved"), result: result.map(|_| ()) });
         }
         out
     }
 
-    /// Put a button or key (a setting key like `side-forward/hypershift`) back to its original
-    /// setting: what it held before "Save to mouse" wrote the slot, else the slot's own.
-    pub fn reset_button(&self, key: &str, dev: &Device) -> Result<bool> {
+    fn reset_button_in_slot(&self, key: &str, dev: &Device, active_slot: u8) -> Result<bool> {
         let (input, layer) = crate::buttons::parse_setting_key(key)?;
-        match self.onboard.as_ref().and_then(|o| o.before.get(key)) {
+        match self.onboard_save(active_slot).and_then(|o| o.before.get(key)) {
             Some(original) => dev.set_input(input, layer, original.parse()?),
             None => dev.reset_input(input, layer),
         }
     }
 
+    /// Put a button or key (a setting key like `side-forward/hypershift`) back to its original
+    /// setting: what it held before "Save to mouse" wrote the active slot, else the slot's own.
+    pub fn reset_button(&self, key: &str, dev: &Device) -> Result<bool> {
+        self.reset_button_in_slot(key, dev, dev.saved_slot())
+    }
+
     /// Whether the device has lost profile `name`'s button remaps, as a wireless mouse
-    /// does when it sleeps and wakes (#45). Reads back one remapped button; `false` when
-    /// the profile remaps nothing or the device doesn't answer.
+    /// does when it sleeps and wakes (#45). Reads back the remapped buttons until one
+    /// differs: a single one can't tell, since a remap may match what the saved slot holds
+    /// (a Naga whose grid-1 is `key:1` in both). `false` when the profile remaps nothing or
+    /// the device doesn't answer.
     pub fn buttons_lost(&self, name: &str, dev: &Device) -> bool {
-        let Some((key, action)) = self.profiles.get(name).and_then(|p| p.buttons.iter().next()) else {
-            return false;
-        };
-        let Ok((input, layer)) = crate::buttons::parse_setting_key(key) else { return false };
-        let Ok(want) = action.parse::<crate::buttons::Action>() else { return false };
-        dev.input(input, layer).is_ok_and(|have| have != want)
+        let Some(profile) = self.profiles.get(name) else { return false };
+        profile.buttons.iter().any(|(key, action)| {
+            let Ok((input, layer)) = crate::buttons::parse_setting_key(key) else { return false };
+            let Ok(want) = action.parse::<crate::buttons::Action>() else { return false };
+            dev.input(input, layer).is_ok_and(|have| have != want)
+        })
     }
 
     /// Send only profile `name`'s button remaps (see [`DeviceProfiles::buttons_lost`]).
@@ -243,8 +328,31 @@ impl DeviceProfiles {
         if !self.profiles.contains_key(name) {
             return Err(Error::NotFound(format!("profile '{name}'")));
         }
+        let tied = |p: &Self, n: &str| p.profiles.get(n).is_some_and(|p| !p.apps.is_empty());
+        if !tied(self, name) {
+            self.base = None;
+        } else if !tied(self, &self.active) {
+            self.base = Some(self.active.clone());
+        }
         self.active = name.into();
         Ok(())
+    }
+
+    /// A program tied to a profile just left the front. If the active profile is one tied
+    /// to programs (picked by hand) and none of them is in front now, go back to the
+    /// profile that was active before it. Returns whether the active profile changed.
+    pub fn leave_tied(&mut self, foreground: Option<&str>) -> bool {
+        let Some(active) = self.profiles.get(&self.active) else { return false };
+        if active.apps.is_empty() || foreground.is_some_and(|exe| active.apps.iter().any(|a| a == exe)) {
+            return false;
+        }
+        match self.base.take().filter(|b| self.profiles.contains_key(b)) {
+            Some(base) => {
+                self.active = base;
+                true
+            }
+            None => false,
+        }
     }
 
     pub fn delete(&mut self, name: &str) -> Result<()> {
@@ -277,6 +385,9 @@ impl Store {
             Err(e) => return Err(Error::Db(format!("{}: {e}", path.display()))),
         };
         store.path = path.to_path_buf();
+        for device in store.devices.values_mut() {
+            device.migrate_legacy_onboard();
+        }
         store.rename_old_buttons();
         Ok(store)
     }
@@ -293,6 +404,10 @@ impl Store {
         for device in self.devices.values_mut() {
             device.profiles.values_mut().for_each(|p| rename(&mut p.buttons));
             if let Some(onboard) = device.onboard.as_mut() {
+                rename(&mut onboard.buttons);
+                rename(&mut onboard.before);
+            }
+            for onboard in device.onboard_slots.values_mut() {
                 rename(&mut onboard.buttons);
                 rename(&mut onboard.before);
             }
@@ -316,14 +431,25 @@ impl Store {
     /// profiles are left alone. Returns how many profiles were added.
     pub fn import(&mut self, other: Store) -> usize {
         let mut added = 0;
-        for (key, incoming) in other.devices {
+        for (key, mut incoming) in other.devices {
+            incoming.migrate_legacy_onboard();
             let target = self.devices.entry(key).or_insert_with(|| DeviceProfiles {
                 active: incoming.active.clone(),
+                base: None,
                 profiles: BTreeMap::new(),
                 lighting_off: incoming.lighting_off,
                 // The only copy of what the mouse's slot held before a "Save to mouse".
                 onboard: incoming.onboard.clone(),
+                onboard_slots: incoming.onboard_slots.clone(),
+                layout: incoming.layout.clone(),
             });
+            target.migrate_legacy_onboard();
+            for (slot, save) in incoming.onboard_slots {
+                target.onboard_slots.entry(slot).or_insert(save);
+            }
+            if target.onboard.is_none() {
+                target.onboard = target.onboard_slots.values().next().cloned();
+            }
             for (name, profile) in incoming.profiles {
                 let mut unique = name.clone();
                 let mut n = 1;
@@ -372,7 +498,7 @@ impl Store {
     }
 
     pub fn for_device(&mut self, dev: &crate::Device) -> &mut DeviceProfiles {
-        self.profiles_for(&dev.key(), dev.pid)
+        self.profiles_for(&dev.key(), dev.model)
     }
 
     pub fn for_camera(&mut self, id: &str) -> &mut DeviceProfiles {
@@ -426,8 +552,27 @@ impl Profile {
         if let Some(d) = &self.dimming {
             push(format!("keyboard when idle: {d}"), d.parse().and_then(|d| dev.set_dimming(d)));
         }
+        if let Some(p) = &self.power {
+            push(format!("performance mode: {p}"), p.parse().and_then(|p| dev.set_power(p)));
+        }
         if let Some(g) = &self.game_mode {
             push(format!("gaming mode: {g}"), g.parse().and_then(|g| dev.set_game_mode(g)));
+        }
+        // The mode first: the mouse refuses to skip the mode it is in, so skipping the one it
+        // was in before would fail. The mode in use is never skipped.
+        if let Some(m) = self.scroll.mode {
+            push(format!("scroll mode {m}"), dev.set_scroll_mode(m));
+        }
+        if let Some(disabled) = &self.scroll.disabled {
+            let disabled: Vec<_> = disabled.iter().copied().filter(|d| Some(*d) != self.scroll.mode).collect();
+            let text = crate::scroll::modes_text(&disabled);
+            push(format!("scroll modes off: {text}"), dev.set_scroll_disabled(&disabled));
+        }
+        if let Some(a) = self.scroll.acceleration {
+            push(format!("scroll acceleration {a}"), dev.set_scroll_acceleration(a));
+        }
+        if let Some(a) = self.scroll.smart_reel {
+            push(format!("smart-reel {a}"), dev.set_smart_reel(a));
         }
         for (name, zone) in self.lighting.iter().filter(|_| lighting) {
             let led = match dev.led_id(name) {
@@ -455,6 +600,19 @@ impl Profile {
         }
         if lighting && !self.keys.is_empty() {
             push(format!("per-key colors ({} keys)", self.keys.len()), dev.show_frame(&self.keys));
+        }
+        // Headset settings, presets before bands: switching a preset resets that EQ's bands.
+        // Each setting is read once and only what differs is written back, so a profile
+        // or program switch doesn't wear the headset's memory with identical values.
+        if !self.audio.is_empty() {
+            let (current, _) = dev.audio_state();
+            for (name, values) in self.audio.iter().filter(|(n, _)| n.ends_with("preset"))
+                .chain(self.audio.iter().filter(|(n, _)| !n.ends_with("preset"))) {
+                if current.get(name) == Some(values) {
+                    continue;
+                }
+                push(format!("audio {name}"), dev.audio_set(name, values));
+            }
         }
         out.extend(self.apply_buttons(dev));
         out
@@ -628,6 +786,33 @@ mod tests {
     }
 
     #[test]
+    fn leaving_a_game_goes_back_from_its_profile_picked_by_hand() {
+        let mut p = DeviceProfiles::default();
+        p.create("League").unwrap();
+        p.create("Work").unwrap();
+        p.set_apps("League", &["league of legends.exe".into()]).unwrap();
+        // Picked in the editor while on the desktop: the game's profile is live.
+        p.switch("League").unwrap();
+        assert_eq!(p.effective(None), "League");
+        // The game comes up and goes away again: back to Default.
+        assert!(!p.leave_tied(Some("league of legends.exe")));
+        assert!(p.leave_tied(None));
+        assert_eq!(p.active, DEFAULT_PROFILE);
+        assert!(!p.leave_tied(None));
+        // A profile tied to nothing, picked by hand, stays.
+        p.switch("Work").unwrap();
+        assert!(!p.leave_tied(None));
+        assert_eq!(p.active, "Work");
+        // From one game's profile to another's: back to the last untied one.
+        p.create("Valorant").unwrap();
+        p.set_apps("Valorant", &["valorant-win64-shipping.exe".into()]).unwrap();
+        p.switch("League").unwrap();
+        p.switch("Valorant").unwrap();
+        assert!(p.leave_tied(Some("notepad.exe")));
+        assert_eq!(p.active, "Work");
+    }
+
+    #[test]
     fn new_profile_does_not_copy_apps() {
         let mut p = DeviceProfiles::default();
         p.set_apps(DEFAULT_PROFILE, &["cs2.exe".into()]).unwrap();
@@ -705,5 +890,44 @@ mod tests {
         assert!(!mine.devices.contains_key("0096:OTHERPC01"));
         // Nothing connected of that model: kept as it was, for when it's plugged in.
         assert!(mine.devices.contains_key("0084:UNPLUGGED"));
+    }
+
+    #[test]
+    fn legacy_onboard_migrates_without_losing_slot_1_backup() {
+        let mut dp = DeviceProfiles::default();
+        let mut s1 = OnboardSave { slot: 1, profile: "Default".into(), ..Default::default() };
+        s1.before.insert("grid-1".into(), "key:1".into());
+        s1.buttons.insert("grid-1".into(), "key:u".into());
+        dp.onboard = Some(s1);
+
+        // Saving slot 2 must preserve slot 1's backup in onboard_slots.
+        let mut s2 = OnboardSave { slot: 2, profile: "Raid".into(), ..Default::default() };
+        s2.before.insert("grid-1".into(), "key:1".into());
+        s2.buttons.insert("grid-1".into(), "key:p".into());
+        dp.set_onboard_save(s2);
+
+        assert_eq!(dp.onboard_save(1).unwrap().profile, "Default");
+        assert_eq!(dp.onboard_save(2).unwrap().profile, "Raid");
+        assert_eq!(dp.all_onboard_saves().len(), 2);
+
+        // Removing slot 2 keeps slot 1 and points legacy `onboard` back to slot 1.
+        dp.remove_onboard_save(2);
+        assert!(dp.onboard_save(2).is_none());
+        assert_eq!(dp.onboard_save(1).unwrap().profile, "Default");
+        assert_eq!(dp.onboard.as_ref().unwrap().slot, 1);
+    }
+
+    #[test]
+    fn import_merges_missing_onboard_slots_on_existing_device() {
+        let mut mine = Store::default();
+        mine.device(0x00E8).active_mut().dpi = Some((1600, 1600));
+
+        let mut theirs = Store::default();
+        let mut s1 = OnboardSave { slot: 1, profile: "Default".into(), ..Default::default() };
+        s1.before.insert("grid-1".into(), "key:1".into());
+        theirs.device(0x00E8).set_onboard_save(s1);
+
+        mine.import(theirs);
+        assert_eq!(mine.device(0x00E8).onboard_save(1).unwrap().before["grid-1"], "key:1");
     }
 }

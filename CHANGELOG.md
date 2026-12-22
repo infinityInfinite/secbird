@@ -1,5 +1,177 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+- Windows support for the Razer Kiyo Pro (RZ19-0364): HDR, HDR mode, field of view,
+  autofocus strategy, driver-reported image controls, and profiles. Optional video-only preview
+  runs in the browser, requests no microphone, and stops when the editor is hidden.
+  Affordall reported hardware verification with screenshots on Windows in #47 (2026-11-06).
+  Automated camera-backend and preview tests cover failures and profile isolation; this update
+  has not been re-tested on physical hardware.
+- Settings → "Lights off when the PC sleeps" (off by default): a wireless keyboard charging on its
+  cable while on its receiver stays powered when the PC sleeps or shuts down, and shone all night.
+  Its lights now fade out then and come back on wake. Only that case: on the cable alone or the
+  receiver alone the keyboard goes dark by itself, and nothing else is touched. Needs the newer
+  lighting commands; older keyboards (BlackWidow Chroma, standard lighting) stay lit (#123, thanks
+  Mitch4ever).
+- BlackShark V2 Pro (2020, `0528`): the wireless receiver is listed and shows whether the headset
+  is connected, its battery level, and charging or fully charged, using a read-only status query.
+  The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
+  ZipitoOverkill).
+- BlackWidow V4 Tenkeyless HyperSpeed Low-Profile (`02D2`, on its HyperSpeed dongle): lighting,
+  battery, polling rate and key remaps (#133). The Cobra Pro gets its underglow zone (#133).
+- The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
+  screen (#107). The menu is dark when Windows apps are set to dark.
+- `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
+  on-board keymap commands on keyboards and keypads, learned from the Tartarus V2 Pro (#76, thanks
+  Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
+- `secbird report` lists the LEDs that answer the older lighting commands, on devices that use
+  them or show no zones under the newer ones (#101).
+- Multiple on-board profile slots on mice with on-board profile memory (Naga V3 Pro and Basilisk
+  V3): list, create, switch, and delete slots from `secbird slot`, save and put back individual
+  slots with `secbird button save-to-mouse --slot N` / `put-back --slot N`, and manage slots from
+  "Saved on the mouse" in the editor, with independent per-slot backups (#98, thanks Zedris).
+- Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
+  replies to stderr for diagnosing device issues; serial replies are redacted.
+
+### Fixed
+- A wireless mouse that lost its button remaps in sleep gets them back even when the first
+  remapped button holds what the mouse has saved anyway. The tray read back only that one, so a
+  Naga V2 HyperSpeed whose grid-1 is `key:1` in the profile and in its on-board slot kept the
+  slot's other buttons until the profile was applied again (#45; #131, thanks EnolCook).
+- A Multi-Dongle with two connected devices (a Viper V3 Pro and a DeathStalker V2 Pro) now shows
+  both. Each device answers on its own transaction id; before, only the first answer was kept and
+  the mouse appeared as the keyboard. The mouse keeps its own product id, so its profiles are the
+  same on its own dongle. Tested on real hardware with that pair (#118, thanks Mitch4ever).
+- A keyboard on Bluetooth that reports vendor 068E (the DeathStalker V2 Pro) is listed as
+  "DeathStalker V2 Pro (Bluetooth)" (#106, thanks a3k7dotmd). A Bluetooth device that connects
+  while the tray is running now shows up right away, not at the next rescan.
+- A wireless device that is off or asleep no longer brings up "Some settings could not be
+  applied" when a program's profile starts or ends; the failures go to the log. Picking a
+  profile by hand still warns (#125, thanks Mitch4ever).
+- A wireless keyboard that went to sleep and wakes shows its own on-board colors until the window
+  in front changes. The receiver reports when a device comes back; the tray now sends the profile
+  that applies to the window in front (a game's, else the default one) again to the keyboards on
+  that receiver, several times while the keyboard is still waking, and looks for the keyboard first
+  if a scan while it slept dropped it from the list. Seen on the DeathStalker V2 Pro's Multi-Dongle
+  (#122, thanks Mitch4ever).
+- Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
+  answers. On the receiver it answers neither polling command, so the polling setting is gone
+  there instead of failing (#105).
+- Naga V2 Pro: the scroll wheel section shows, with the scroll acceleration toggle. The section
+  used to need every wheel setting to answer, and this mouse only answers acceleration (#108).
+- BlackWidow Chroma: Studio effects animate on the keyboard instead of stopping after the first
+  frame (#101).
+- BlackWidow Chroma: the M1-M5 macro keys are drawn down the left of the keyboard in Studio and
+  per-key colors, so each can be colored on its own (#101).
+- Naga V3 Pro (Wireless, `00E8`): uses interface 3 and standard polling (`00:85`), matching
+  its device report (`00:C0` returns `NotSupported`, #91, #102).
+- Mouse button remapping and "Save to mouse": reads and writes (`02:0C`/`02:8C`) now require
+  replies to echo the requested `[slot, button]` bytes (avoiding stale replies on wireless
+  receivers while accepting the Naga V3 Pro's `args[2]` reply byte), on-board slot writes
+  are read back and retried up to 3 times, and "Put back" continues through remaining buttons
+  and reports any that didn't stick at the end.
+
+## [0.6.3] - 2026-12-04
+
+### Fixed
+- The tray and the command line no longer crash when a BlackWidow Chroma (0203) is plugged in.
+  The keyboard's reply came back one byte longer than the buffer, and every command stopped there.
+  Thanks to BryanSmithDev for finding the cause (#101).
+- A wireless keyboard that goes back to its own lighting after being switched off and on gets the
+  RGB Studio scene again at the next battery read, when the scene has a battery layer. Thanks to
+  a3k7dotmd (#100).
+
+## [0.6.2] - 2026-12-01
+
+### Fixed
+- A game's profile comes up when the game takes the front without Windows saying so: the tray
+  looks at the window in front again 2, 5 and 10 seconds after a change. Valorant's profile
+  only came up after an Alt+Tab (#99).
+- A game's profile picked by hand in the editor or the tray menu no longer stays on after the
+  game: when the game leaves the front, the device goes back to the profile from before (#99).
+- Basilisk V3 35K, V3 Pro 35K and V3 Pro 35K Xbox Edition: the underglow (LED 10) is offered as
+  a lighting zone. Thanks to InsaniaQuon for testing it (#65, #96).
+
+## [0.6.1] - 2026-11-21
+
+### Added
+- **Blade laptops: performance mode, charge limit, fans and temperatures (beta).** A new
+  Performance section on Blade laptops whose controller answers: Silent, Balanced, Performance
+  or Custom with CPU and GPU boost, saved in the profile (so a game's profile can switch the
+  laptop to Performance); a battery charge limit (60-100 %) where the laptop reports one; and
+  the fan speeds and controller temperatures, read live. Only the controller's own presets are
+  written, never a fan speed, and every change is read back: a laptop that doesn't keep a
+  setting says so. The reads match three Blades' reports (#7, #20, #23); the writes are
+  untested on a real Blade, so please report how it goes. Command line: `secbird power` and
+  `secbird charge-limit`. Command bytes from razer-ctl and blade-control (both MIT).
+- **Simplified Chinese editor**, thanks to Xnmk029 (#56, #82). Settings → Editor → Language:
+  system language, English or 简体中文. The choice is kept in the tray's settings. Device and
+  profile names, macros and key names stay as they are; the tray menu and the command line stay
+  English. Covers every screen, including RGB Studio, the headset and the scroll wheel.
+
+### Fixed
+- A wireless keyboard or mouse behind a receiver on a dock is found again after the dock is
+  plugged back in: its first key press or movement starts the search, and the editor shows it
+  without a Rescan. Thanks to a3k7dotmd (#84, #92).
+- RGB Studio's battery layer on a wireless device follows the battery again; it kept the level
+  from when the stream started. Thanks to a3k7dotmd (#93).
+- Huntsman V3 Pro TKL (02A7): the high polling rates (up to 8000 Hz) are offered; it doesn't
+  answer the standard polling command (#86).
+- Huntsman Mini (0257): uses transaction id 1F, as the board answers (#85).
+- Mice that answer none of Razer's button commands (Naga Chroma, #66) say button remapping isn't
+  supported, in place of an empty Buttons screen.
+
+## [0.6.0] - 2026-11-15
+
+### Added
+- **BlackShark V3 Pro headset** (wired 0576, wireless 0577), thanks to Monratis (#18): battery
+  and charging, ANC and ambient sound, six speaker EQ slots, microphone EQ and presets,
+  sidetone and auto-off, saved in profiles like everything else. The plain BlackShark V3
+  (0579, 057A, #15) speaks the same protocol on paper but hasn't been tried; it shows as not
+  answering if it doesn't.
+- **RGB Studio: lighting in layers, drawn by Secretarybird.** Open the **RGB Studio** tab.
+  Stack layers, each one an effect on all lights, some zones or the keys you pick, and blend
+  them (cover, lit parts only, add, brighter, multiply, only where lit below) with their own
+  opacity. 15 effects: static, gradient, breathing, spectrum, wave (any angle), wheel, blink,
+  reactive and ripple (on the key you press, or each click on a mouse), starlight, fire, rain,
+  audio meter (follows what the PC plays), screen color (follows the screen) and battery. Every
+  effect takes your colors or runs as a rainbow, with speed, size, density and fade where they
+  apply. The drawing shows what the device shows, live. Presets to start from, and "Use on every
+  device".
+  - The tray draws the frames (30 a second; 10 for wireless devices, to save battery), so every
+    device runs every effect, including the ones its firmware can't run by itself (the
+    Basilisk V3 runs only static, spectrum and wave on its own).
+  - It needs the tray running, as Synapse needs its service. With Secretarybird closed the
+    device shows its zone colors and effects again, which are still set the usual way.
+  - Mice, mousepads and docks get one color per zone; keyboards and keypads get every key.
+  - Audio reads Windows' volume meter of the default output; nothing is recorded. Screen color
+    reads the screen scaled down to 32 x 18; games in exclusive full screen may show black.
+  - Key presses are read only while a layer uses Reactive or Ripple, and only from Razer
+    devices.
+  - Command line: `secbird studio add|set|remove|move|on|off|clear|list`, and
+    `secbird studio play` to show the layers without the tray (Linux too).
+- Breathing and Starlight can use two colours in the editor, not only one or random (#81,
+  thanks Kosminaut13). The second colour has its own picker next to the effect.
+- Tartarus Pro: its profile light is a zone ("profile", LED 0x0B), from a Synapse capture and a
+  test on Linux (#60, thanks DAVEfromCZE).
+- Scroll wheel settings on mice with a HyperScroll wheel: the wheel mode (tactile, free-spin,
+  precision tactile), which modes the wheel-mode button skips, scroll acceleration and Smart-Reel,
+  each off or at a level 0-4 like Synapse's sliders (the new Scroll wheel section, or
+  `secbird scroll mode free-spin`, `secbird scroll smart-reel medium`). Saved per profile. Read
+  and level ranges checked on a Naga V3 Pro on a Mouse Dock Pro (thanks steeben, #62). The
+  wheel-mode button can now skip a mode, or stop skipping one Synapse turned off (#73).
+
+### Fixed
+- A colour or effect on a zone that Synapse left at 0 % brightness now shows. Secretarybird
+  sets that zone to 100 % and saves it, unless you chose a brightness for it yourself. Before,
+  the editor said 100 % while the light stayed dark until the slider was moved (#30, thanks
+  arden21).
+- Tartarus Pro: Secretarybird asks only interface 2, the one it answers on. On Linux,
+  `secbird list` took about a minute with this keypad plugged in; now it takes under a second
+  (#60).
+
 ## [0.5.1] - 2026-10-30
 
 ### Added
@@ -131,15 +303,6 @@
 - Tartarus V2: colour and brightness changes did nothing. It uses the newer lighting commands, not
   the older ones the device list had (#46, thanks fen0z).
 
-## Unreleased
-## Unreleased
-
-### Added
-- Experimental Windows support for the Razer Kiyo Pro (RZ19-0364): HDR, HDR mode, field of view,
-  autofocus strategy, and driver-reported standard image/camera controls. Profiles retain explicit
-  settings; unsupported controls are disabled. Physical control effects are not verified yet.
-- Optional browser-based, video-only preview in the tray editor to inspect camera changes. It asks
-  for camera access only when started and can contend with other camera applications.
 ## [0.4.9] - 2026-10-21
 
 ### Added

@@ -7,6 +7,7 @@
 //!   a custom header also forces a CORS preflight, which we never grant).
 
 use crate::engine::Engine;
+use secbird_core::studio::{KeyPos, Scene};
 use secbird_core::{actions, config_dir, Device, Error, Kind, Rgb, Store};
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 const PAGE: &str = include_str!("editor.html");
+const I18N: &str = include_str!("i18n.js");
 const LOGO_PNG: &[u8] = include_bytes!("../../../assets/logo-64.png");
 const MAX_HEADER: usize = 16 * 1024;
 /// Profile imports with painted keys can be a few hundred KB.
@@ -199,7 +201,10 @@ impl Server {
         if req.method == "GET" && req.path == "/" {
             return if req.query_param("t") == Some(self.token.as_str()) {
                 let logo = format!("data:image/png;base64,{}", base64(LOGO_PNG));
+                let settings = crate::settings::TraySettings::load();
                 let page = PAGE.replace("{{LOGO}}", &logo)
+                    .replace("{{I18N}}", I18N)
+                    .replace("{{EDITOR_LANGUAGE}}", settings.editor_language())
                     .replace("{{CAMERA_PREVIEW_JS}}", include_str!("camera-preview.js"))
                     .replace("{{CAMERA_CONTROLS_JS}}", include_str!("camera-controls.js"))
                     .replace("{{EDITOR_PROFILES_JS}}", include_str!("editor-profiles.js"));
@@ -224,11 +229,13 @@ impl Server {
             ("GET", "/api/live") => {
                 let (seq, dpi) = engine.live_dpi();
                 let mut store = Store::load(&config_dir().join("profiles.json")).unwrap_or_default();
-                Ok(json!({ "seq": seq, "dpi": dpi.iter().map(|(k, (x, y))| (k.clone(), json!([x, y]))).collect::<serde_json::Map<_, _>>(),
+                let dpi = dpi.iter().map(|(k, (x, y))| (k.clone(), json!([x, y]))).collect::<serde_json::Map<_, _>>();
+                Ok(json!({ "seq": seq, "dpi": dpi, "list": engine.list_seq(),
                     "cameras": crate::camera::device_list_json(engine.cameras(), &mut store, engine.foreground()) }))
             }
             ("POST", "/api/rescan") => {
                 engine.rescan();
+                crate::win::rescanned();
                 Ok(state(&engine))
             }
             ("GET", "/api/settings") => Ok(settings_json(&engine)),
@@ -272,6 +279,9 @@ struct Body {
     action: String,
     #[serde(default)]
     name: String,
+    /// Headset settings: the setting name and its new values.
+    #[serde(default)]
+    values: Vec<i16>,
     #[serde(default)]
     keys: Vec<String>,
     /// Finding a keyboard's layout: the `[row, col]` light to show; none puts the profile back.
@@ -309,22 +319,42 @@ struct Body {
     /// Laptop keyboard when idle: stays-lit, half, quarter or dark.
     #[serde(default)]
     dimming: String,
+    /// Blade laptops: performance mode, like `balanced` or `custom:2:1`.
+    #[serde(default)]
+    power: String,
+    /// Blade laptops: battery charge limit in percent, 100 for none.
+    #[serde(default)]
+    charge_limit: u8,
     /// Keyboards: the keys gaming mode blocks, `off` or like `win,alt-tab`.
     #[serde(default)]
     game_mode: String,
+    /// Scroll wheel: any of the mode, the skipped modes (`none` or like `free-spin`),
+    /// acceleration and Smart-Reel (`off`, `low`, `medium`, `high` or 0-4). Empty: left alone.
+    #[serde(default)]
+    scroll_mode: String,
+    #[serde(default)]
+    scroll_disabled: Option<String>,
+    #[serde(default)]
+    acceleration: String,
+    #[serde(default)]
+    smart_reel: String,
     /// Macro steps as text (`tap:ctrl+c wait:50`), and a macro id.
     #[serde(default)]
     script: String,
     #[serde(default)]
     macro_id: u16,
+    /// On-board profile slot (1-5; 0 = active slot).
+    #[serde(default)]
+    slot: u8,
     /// Lighting effect text (`spectrum`, `wave:left@3`).
     #[serde(default)]
     effect: String,
 }
 
 /// Every button of a mouse with what it does on each layer, and which ones the active
-/// profile remaps.
-fn buttons_json(dev: &Device, store: &mut Store) -> Value {
+/// profile remaps. When `include_slots` is true (initial section load and after slot
+/// actions), also reads the hardware slot list on models opted in via `onboard_profiles`.
+fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
     use secbird_core::buttons::{setting_key, Input, Layer};
     // Keyboards, keypads and laptops list their keys; everything else its mouse buttons.
     let keyboard = dev.spec.as_ref().is_some_and(|s| matches!(s.kind, Kind::Keyboard | Kind::Keypad | Kind::Laptop));
@@ -332,11 +362,27 @@ fn buttons_json(dev: &Device, store: &mut Store) -> Value {
         true => dev.keys().into_iter().map(|(id, a)| (Input::Key(id), a)).collect(),
         false => dev.buttons().into_iter().map(|(id, a)| (Input::Button(id), a)).collect(),
     };
+    let hw_info = if include_slots && dev.supports_onboard_slots() {
+        dev.onboard_slots_with_capacity().ok()
+    } else {
+        None
+    };
+    let max_slots = hw_info.as_ref().map_or_else(|| dev.max_onboard_slots(), |(cap, _)| *cap);
+    let hw_slots = hw_info.map(|(_, slots)| slots);
     let profiles = store.for_device(dev);
     let remapped = &profiles.active().buttons;
-    let onboard = profiles.onboard.as_ref();
-    // Before a "Save to mouse" the slot holds our remap; the original is in its backup.
-    let original = |key: &str| onboard.and_then(|o| o.before.get(key)).cloned();
+    let active_slot = if keyboard {
+        1
+    } else if let Some(id) = hw_slots.as_ref().and_then(|slots| slots.iter().find(|s| s.active).map(|s| s.id)) {
+        id
+    } else if !remapped.is_empty() || !profiles.onboard_slots.is_empty() {
+        dev.active_onboard_slot().unwrap_or(1)
+    } else {
+        1
+    };
+    let onboard_active = profiles.onboard_save(active_slot);
+    // Before a "Save to mouse" the active slot holds our remap; the original is in its backup.
+    let original = |key: &str| onboard_active.and_then(|o| o.before.get(key)).cloned();
     let list: Vec<Value> = inputs
         .into_iter()
         .map(|(input, normal)| {
@@ -345,7 +391,8 @@ fn buttons_json(dev: &Device, store: &mut Store) -> Value {
             let is_remapped = |layer| remapped.contains_key(&setting_key(&name, layer));
             // What the device itself holds: the live value unless the active profile remapped it.
             let saved = |layer, live: Option<String>| match is_remapped(layer) {
-                true => original(&setting_key(&name, layer)).or_else(|| dev.saved_input(input, layer).map(|a| a.to_string()).ok()),
+                true => original(&setting_key(&name, layer))
+                    .or_else(|| dev.slot_input(active_slot, input, layer).map(|a| a.to_string()).ok()),
                 false => live,
             };
             json!({
@@ -361,12 +408,40 @@ fn buttons_json(dev: &Device, store: &mut Store) -> Value {
             })
         })
         .collect();
-    // What "Save to mouse" put in the mouse's slot, and whether that profile changed since.
-    let onboard = onboard.map(|o| {
+    // What "Save to mouse" put in the mouse's slot(s), and whether that profile changed since.
+    let save_json = |o: &secbird_core::profile::OnboardSave| {
         let changed = profiles.profiles.get(&o.profile).map(|p| &p.buttons) != Some(&o.buttons);
         json!({ "slot": o.slot, "profile": o.profile, "count": o.buttons.len(), "changed": changed })
+    };
+    let onboard_saves: serde_json::Map<String, Value> = profiles
+        .all_onboard_saves()
+        .into_iter()
+        .map(|o| (o.slot.to_string(), save_json(&o)))
+        .collect();
+    let onboard = onboard_active.or(profiles.onboard.as_ref()).map(save_json);
+    let mut out = json!({
+        "buttons": list,
+        "onboard": onboard,
+        "onboard_saves": onboard_saves,
+        "max_slots": max_slots,
     });
-    json!({ "buttons": list, "onboard": onboard })
+    if include_slots {
+        let slots_val: Option<Vec<Value>> = hw_slots.map(|slots| {
+            slots
+                .into_iter()
+                .map(|s| {
+                    json!({
+                        "id": s.id,
+                        "name": s.name,
+                        "active": s.active,
+                        "saved": profiles.onboard_save(s.id).map(save_json),
+                    })
+                })
+                .collect()
+        });
+        out["onboard_slots"] = json!(slots_val);
+    }
+    out
 }
 
 fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
@@ -385,7 +460,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
         let dev = engine
             .devices()
             .iter()
-            .find(|d| d.key() == target || format!("{:04X}", d.pid) == target)
+            .find(|d| d.key() == target || format!("{:04X}", d.model) == target)
             .ok_or_else(|| Error::NotFound(format!("device {target}")))?;
         let mut store = Store::load(&config_dir().join("profiles.json"))?;
         match path {
@@ -399,6 +474,10 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 Ok(json!({ "dpi": [x, y] }))
             }
             "/api/polling" => actions::set_polling(dev, &mut store, b.hz).map(|_| json!({})),
+            "/api/audio" => {
+                actions::set_audio(dev, &mut store, &b.name, b.values.clone())?;
+                Ok(json!({ "device": device_json(dev) }))
+            }
             "/api/stages" => {
                 let want = secbird_core::DpiStages { active: b.active, stages: b.stages.clone() };
                 let sent = actions::set_dpi_stages(dev, &mut store, &want)?;
@@ -409,9 +488,47 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 actions::set_dimming(dev, &mut store, b.dimming.parse()?)?;
                 Ok(json!({ "dimming": dev.dimming().ok().flatten().map(|d| d.to_string()) }))
             }
+            "/api/power" => {
+                actions::set_power(dev, &mut store, b.power.parse()?)?;
+                Ok(json!({ "power": dev.power().ok().flatten().map(|p| p.to_string()) }))
+            }
+            "/api/charge-limit" => {
+                dev.set_charge_limit(b.charge_limit)?;
+                Ok(json!({ "charge_limit": dev.charge_limit().ok().flatten() }))
+            }
+            // Fan speeds and temperatures, read each time the editor asks (every few
+            // seconds while the Performance panel is open).
+            "/api/laptop-sensors" => Ok(json!(dev.laptop_sensors().map(|s| json!({
+                "fans": s.fans, "cpu_temp": s.cpu_temp, "gpu_temp": s.gpu_temp,
+            })))),
             "/api/gaming" => {
                 actions::set_game_mode(dev, &mut store, b.game_mode.parse()?)?;
                 Ok(json!({ "game_mode": dev.game_mode().ok().flatten().map(|g| g.to_string()) }))
+            }
+            "/api/scroll" => {
+                // What was sent goes over the read-back: the wheel takes a moment to switch.
+                let mut sent = secbird_core::ScrollSettings::default();
+                if let Some(modes) = &b.scroll_disabled {
+                    let modes = secbird_core::scroll::parse_modes(modes)?;
+                    actions::set_scroll_disabled(dev, &mut store, modes.clone())?;
+                    sent.disabled = Some(modes);
+                }
+                if !b.scroll_mode.is_empty() {
+                    let m = b.scroll_mode.parse()?;
+                    actions::set_scroll_mode(dev, &mut store, m)?;
+                    sent.mode = Some(m);
+                }
+                if !b.acceleration.is_empty() {
+                    let a = b.acceleration.parse()?;
+                    actions::set_scroll_acceleration(dev, &mut store, a)?;
+                    sent.acceleration = Some(a);
+                }
+                if !b.smart_reel.is_empty() {
+                    let a = b.smart_reel.parse()?;
+                    actions::set_smart_reel(dev, &mut store, a)?;
+                    sent.smart_reel = Some(a);
+                }
+                Ok(json!({ "scroll": dev.scroll_wheel().ok().flatten().map(|w| sent.overlay(w)) }))
             }
             "/api/sleep" => {
                 if let Some(on) = b.auto {
@@ -432,6 +549,48 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 let keys = b.keys.iter().map(|k| k.parse::<Rgb>()).collect::<Result<Vec<_>, _>>()?;
                 actions::set_keys(dev, &mut store, keys).map(|_| json!({}))
             }
+            // Layered lighting: the active profile's scene (null or no layers turns it off).
+            "/api/studio" => {
+                let scene: Option<Scene> = match &b.data {
+                    Value::Null => None,
+                    v => Some(serde_json::from_value(v.clone()).map_err(|e| Error::InvalidArg(e.to_string()))?),
+                };
+                if let Some(s) = &scene {
+                    s.check()?;
+                }
+                store.for_device(dev).active_mut().studio = scene.filter(|s| !s.layers.is_empty());
+                store.save()?;
+                engine.studio().reload();
+                Ok(json!({}))
+            }
+            // Where the editor draws each key, for waves across the real board and the key
+            // pressed lighting up.
+            "/api/studio-layout" => {
+                let layout: Vec<KeyPos> = serde_json::from_value(b.data.clone()).map_err(|e| Error::InvalidArg(e.to_string()))?;
+                if layout.len() > 1024 {
+                    return Err(Error::InvalidArg("layout too long".into()));
+                }
+                let p = store.for_device(dev);
+                if p.layout != layout {
+                    p.layout = layout;
+                    store.save()?;
+                    engine.studio().reload();
+                }
+                Ok(json!({}))
+            }
+            // The live view: what the active profile's scene shows now, one colour per light
+            // (grid cells, else zones in the device's order).
+            "/api/studio-frame" => {
+                let p = store.for_device(dev);
+                let scene = p.active().studio.clone();
+                let studio = engine.studio();
+                let colors = studio.preview(dev, &p.layout, scene.as_ref());
+                Ok(json!({
+                    "colors": colors.iter().map(Rgb::to_string).collect::<Vec<_>>(),
+                    "streaming": studio.is_streaming(&dev.key()),
+                    "failing": studio.failing(&dev.key()),
+                }))
+            }
             "/api/find-light" => match b.light {
                 Some((row, col)) => actions::show_light(dev, &mut store, row, col).map(|_| json!({})),
                 None => {
@@ -443,23 +602,45 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                     }
                 }
             },
-            "/api/buttons" => Ok(buttons_json(dev, &mut store)),
+            "/api/buttons" => Ok(buttons_json(dev, &mut store, true)),
             "/api/buttons-restore" => {
                 actions::restore_all_buttons(dev, &mut store)?;
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/save-to-mouse" => {
-                actions::save_buttons_to_mouse(dev, &mut store)?;
-                Ok(buttons_json(dev, &mut store))
+                if b.slot > 0 {
+                    actions::save_buttons_to_slot(dev, &mut store, b.slot)?;
+                } else {
+                    actions::save_buttons_to_mouse(dev, &mut store)?;
+                }
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/put-back" => {
-                actions::put_back_onboard(dev, &mut store)?;
-                Ok(buttons_json(dev, &mut store))
+                if b.slot > 0 {
+                    actions::put_back_slot(dev, &mut store, b.slot)?;
+                } else {
+                    actions::put_back_onboard(dev, &mut store)?;
+                }
+                Ok(buttons_json(dev, &mut store, false))
+            }
+            "/api/onboard-slot" => {
+                match b.action.as_str() {
+                    "new" => {
+                        let name = (!b.name.trim().is_empty()).then_some(b.name.trim());
+                        dev.create_onboard_slot(b.slot, name)?;
+                    }
+                    "use" => dev.set_active_onboard_slot(b.slot)?,
+                    "delete" => {
+                        actions::delete_onboard_slot(dev, &mut store, b.slot)?;
+                    }
+                    other => return Err(Error::InvalidArg(format!("unknown slot action '{other}'"))),
+                }
+                Ok(buttons_json(dev, &mut store, true))
             }
             "/api/macros" => macros_json(dev),
             "/api/firmware" => {
                 use secbird_core::firmware::{check, Status};
-                let connected: Vec<u16> = engine.devices().iter().map(|d| d.pid).collect();
+                let connected: Vec<u16> = engine.devices().iter().map(|d| d.model).collect();
                 Ok(match check(dev, &connected)? {
                     Status::UpToDate { current } => json!({ "current": current, "state": "current" }),
                     Status::NoneListed { current } => json!({ "current": current, "state": "none" }),
@@ -506,7 +687,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                     text => Some(text.parse()?),
                 };
                 actions::set_button(dev, &mut store, &b.button, layer, action)?;
-                Ok(buttons_json(dev, &mut store))
+                Ok(buttons_json(dev, &mut store, false))
             }
             "/api/profile" => {
                 let profiles = store.for_device(dev);
@@ -541,6 +722,7 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
     match attempt(engine) {
         Err(Error::Hid(_)) | Err(Error::NotFound(_)) | Err(Error::NoReply(_)) => {
             engine.rescan();
+            crate::win::rescanned();
             attempt(engine)
         }
         other => other,
@@ -590,6 +772,8 @@ fn settings_json(engine: &Engine) -> Value {
         "battery_warning_at": s.low_battery(),
         "auto_switch": !s.auto_switch_off,
         "away_lights": s.away_lights.as_deref().unwrap_or(""),
+        "sleep_lights_off": s.sleep_lights_off,
+        "editor_language": s.editor_language(),
         "synapse": engine.synapse(),
     })
 }
@@ -618,6 +802,14 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
                     s.battery_warning_at = Some(b.value);
                 }
                 "auto_switch" => s.auto_switch_off = !b.on,
+                "sleep_lights_off" => s.sleep_lights_off = b.on,
+                "editor_language" => {
+                    let want = b.data.as_str().unwrap_or_default();
+                    if !crate::settings::EDITOR_LANGUAGES.contains(&want) {
+                        return Some(Err(Error::InvalidArg(format!("unknown editor language '{want}'"))));
+                    }
+                    s.editor_language = (want != "auto").then(|| want.to_string());
+                }
                 // `data`: "dim", "off", or "" to leave the lights as they are.
                 "away_lights" => {
                     let want = b.data.as_str().unwrap_or_default();
@@ -679,6 +871,7 @@ fn state(engine: &Engine) -> Value {
             "pid": format!("{:04X}", u.pid), "name": u.name, "reason": u.reason,
         })).collect::<Vec<_>>(),
         "synapse": engine.synapse(),
+        "list": engine.list_seq(),
     })
 }
 
@@ -717,6 +910,21 @@ fn sleep_json(dev: &Device) -> Value {
 }
 
 fn device_json(dev: &Device) -> Value {
+    // Headset settings are read once and then served from memory; anything else here
+    // already costs a single round trip at most.
+    let (audio, audio_errors) = dev.audio_cached();
+    let (battery, wireless_status, charge_status) = if dev.pid == secbird_core::blackshark::PID {
+        match dev.blackshark_status() {
+            Ok(status) => (
+                status.battery,
+                Some(if status.connected { "connected" } else { "disconnected" }),
+                status.charge.map(secbird_core::blackshark::ChargeState::as_str),
+            ),
+            Err(_) => (None, Some("unknown"), None),
+        }
+    } else {
+        (dev.battery().ok().flatten(), None, None)
+    };
     let spec = dev.spec.as_ref();
     let (profile_names, active) = Engine::profiles(dev);
     let all = Store::load(&config_dir().join("profiles.json")).ok().map(|mut s| s.for_device(dev).clone());
@@ -742,7 +950,7 @@ fn device_json(dev: &Device) -> Value {
     };
     json!({
         "id": dev.key(),
-        "pid": format!("{:04X}", dev.pid),
+        "pid": format!("{:04X}", dev.model),
         "name": dev.name(),
         "kind": kind,
         "known": spec.is_some(),
@@ -769,7 +977,9 @@ fn device_json(dev: &Device) -> Value {
             .then(|| dev.polling_rate().ok())
             .flatten()
             .map(|hz| json!({ "hz": hz, "options": polling_options })),
-        "battery": dev.battery().ok().flatten(),
+        "battery": battery,
+        "wireless_status": wireless_status,
+        "charge_status": charge_status,
         "stages": spec
             .is_none_or(|s| s.dpi.is_some())
             .then(|| dev.dpi_stages().ok())
@@ -777,8 +987,14 @@ fn device_json(dev: &Device) -> Value {
             .map(|s| json!({ "active": s.active, "list": s.stages, "max": secbird_core::commands::MAX_DPI_STAGES })),
         "sleep": sleep_json(dev),
         "dimming": dev.dimming().ok().flatten().map(|d| d.to_string()),
+        // Blade laptops whose controller answers get the Performance section; the charge
+        // limit only where it can be read back.
+        "power": dev.power().ok().flatten().map(|p| p.to_string()),
+        "charge_limit": dev.charge_limit().ok().flatten(),
         // Only keyboards that answer the read get the Gaming section.
         "game_mode": dev.game_mode().ok().flatten().map(|g| g.to_string()),
+        // Only mice whose wheel answers get the Scroll wheel section.
+        "scroll": dev.scroll_wheel().ok().flatten(),
         "macros": dev.macro_storage().is_ok(),
         "matrix": spec.and_then(|s| s.matrix).map(|m| json!({ "rows": m.rows, "cols": m.cols, "first": m.first })),
         "leds": spec.map(|s| s.leds.iter().map(|l| json!({ "name": l.name, "id": l.id })).collect::<Vec<_>>()).unwrap_or_default(),
@@ -787,6 +1003,8 @@ fn device_json(dev: &Device) -> Value {
         "active": active,
         "profile": profile,
         "profilesData": profiles_data,
+        "audio": audio,
+        "audio_errors": audio_errors,
     })
 }
 

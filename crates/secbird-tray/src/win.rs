@@ -1,21 +1,22 @@
 use crate::engine::{ApplyReport, Battery, Engine, LightsRetry, DIM_FOR, RELIGHT_FOR};
-use secbird_core::log;
+use secbird_core::{log, Kind};
 use std::collections::{HashMap, HashSet};
 use crate::settings::{autostart_enabled, open_config_folder, set_autostart, TraySettings};
 use crate::{apps, osd, server};
 use std::ffi::CString;
 use std::sync::mpsc::{channel, Receiver, Sender};
 use secbird_core::update::Release;
+use secbird_core::blackshark::ChargeState;
 use std::cell::RefCell;
 use std::ffi::c_void;
 use std::mem::{size_of, zeroed};
 use std::ptr::{null, null_mut};
-use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows_sys::core::GUID;
 use windows_sys::Win32::Foundation::*;
-use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress, LoadLibraryW};
 use windows_sys::Win32::System::Power::{RegisterPowerSettingNotification, POWERBROADCAST_SETTING};
 use windows_sys::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
 use windows_sys::Win32::System::SystemServices::GUID_CONSOLE_DISPLAY_STATE;
@@ -40,6 +41,8 @@ const WM_UPDATE: u32 = WM_APP + 6;
 const WM_UPDATE_INSTALL: u32 = WM_APP + 7;
 /// Sent by the editor's "Update now": the release is waiting in `REQUESTED_UPDATE`.
 const WM_START_UPDATE: u32 = WM_APP + 8;
+/// Sent by the editor's server after it rescanned by itself: who is asleep may have changed.
+const WM_RESCANNED: u32 = WM_APP + 9;
 const CLASS_NAME: &str = "SecretarybirdTray";
 const TIMER_RESCAN: usize = 1;
 /// Extra rescans after start and wake: devices often answer late at boot.
@@ -49,6 +52,12 @@ const RETRY_DELAYS_MS: [u32; 3] = [4_000, 15_000, 45_000];
 /// once a minute for half an hour, so it still gets its profile (#37).
 const SLEEPER_RETRY_MS: u32 = 60_000;
 const SLEEPER_RETRIES: usize = 30;
+/// A device that is asleep says it woke by sending input: a key press, a movement. Windows
+/// tells us who sent it (raw input, [`crate::input`]), and that starts the search again,
+/// however long it slept. This is how many times input may start it for a device that still
+/// doesn't answer, so one that types but never answers isn't looked for on every key.
+/// Starts over once nothing is asleep, and after a wake.
+const INPUT_WAKES: u8 = 5;
 /// Battery check for wireless devices (cheap: two short USB requests per device).
 const TIMER_BATTERY: usize = 3;
 const BATTERY_MS: u32 = 5 * 60 * 1000;
@@ -58,6 +67,12 @@ const SETTLE_MS: u32 = 1500;
 /// one profile instead of one per window passed.
 const TIMER_FOREGROUND: usize = 4;
 const FOREGROUND_MS: u32 = 300;
+/// Then look again a few times: a game can take the front without Windows saying so, or
+/// its process can't be read yet (Valorant comes up behind its splash screen, #99). A look
+/// that finds nothing new sends nothing.
+const TIMER_FOREGROUND_AGAIN: usize = 10;
+const FOREGROUND_AGAIN_MS: [u32; 3] = [2_000, 5_000, 10_000];
+static FOREGROUND_AGAIN: AtomicUsize = AtomicUsize::new(0);
 /// Weekly firmware check (opt-in) and daily new-version check (on unless turned off):
 /// looked at every few hours, each runs when its time has passed.
 const TIMER_FIRMWARE: usize = 5;
@@ -75,6 +90,24 @@ const BUTTONS_AGAIN_SECS: u64 = 60;
 /// set to stay lit get a read on the same beat (#34).
 const TIMER_LIGHTS: usize = 7;
 const LIGHTS_MS: u32 = 3_000;
+/// Layered lighting: one frame per tick while a device has a scene, else a slow look for
+/// a new scene in profiles.json.
+const TIMER_STUDIO: usize = 8;
+const STUDIO_FRAME_MS: u32 = 1000 / secbird_core::studio::FPS;
+const STUDIO_IDLE_MS: u32 = 500;
+/// [`App::follow_sleepers`] again, when the editor's server asked for it at a busy moment.
+const TIMER_SLEEPERS: usize = 9;
+/// A wireless keyboard that woke shows its own on-board colors: its profile is sent again at
+/// each of these delays (ms). The device may take commands without acting on them while it
+/// is still waking, so one answer is not proof.
+const TIMER_WAKE: usize = 11;
+const WAKE_DELAYS_MS: [u32; 4] = [SETTLE_MS, 2_000, 4_000, 8_000];
+static WAKE_STEP: AtomicUsize = AtomicUsize::new(0);
+
+/// The lights go down in these steps (percent of the saved level) when the PC sleeps or shuts
+/// down, this long apart, then off (see [`App::power_down`]).
+const POWER_DOWN_STEPS: [u8; 9] = [90, 80, 70, 60, 50, 40, 30, 20, 10];
+const POWER_DOWN_STEP: Duration = Duration::from_millis(50);
 
 const ID_REAPPLY: u32 = 1;
 const ID_FOLDER: u32 = 2;
@@ -95,6 +128,22 @@ const GUID_DEVINTERFACE_HID: GUID = GUID::from_u128(0x4d1e55b2_f16f_11cf_88cb_00
 static TASKBAR_CREATED: AtomicU32 = AtomicU32::new(0);
 /// The tray window, for the foreground hook (which gets no user data).
 static TRAY_HWND: AtomicPtr<c_void> = AtomicPtr::new(null_mut());
+/// Index into RETRY_DELAYS_MS of the next retry, and how many times the retries were started
+/// over. Not in `App`: a wake is a sent message, which can come in while `App` is borrowed
+/// (inside a shell call), and it must still start them over.
+static RETRY_STEP: AtomicUsize = AtomicUsize::new(0);
+static RETRY_CHAIN: AtomicU32 = AtomicU32::new(0);
+/// Whose retries are running: nobody's, the ones after start and wake (their quick rounds
+/// run whatever is found, as devices often answer late at boot), or the ones for a device
+/// that is asleep (over as soon as nothing is asleep, without another look).
+static RETRY_FOR: AtomicU8 = AtomicU8::new(RETRY_FOR_NONE);
+const RETRY_FOR_NONE: u8 = 0;
+const RETRY_FOR_ALL: u8 = 1;
+const RETRY_FOR_SLEEPER: u8 = 2;
+/// A Razer device arrived, or one that is asleep sent input. The look that follows
+/// (`TIMER_RESCAN`) starts the retries if it still finds a known wireless device asleep,
+/// and only then. Not in `App` for the same reason: an arrival is a sent message too.
+static RETRY_IF_ASLEEP: AtomicBool = AtomicBool::new(false);
 
 struct App {
     hwnd: HWND,
@@ -107,8 +156,6 @@ struct App {
     profile_items: Vec<(String, String)>,
     /// Apply to every device on the next rescan, not just newly arrived ones.
     apply_all_pending: bool,
-    /// Index into RETRY_DELAYS_MS of the next retry.
-    retry_step: usize,
     /// Warned about Synapse since it last started.
     synapse_warned: bool,
     /// Devices already warned about low battery (cleared once charging or recovered).
@@ -136,6 +183,31 @@ struct App {
     /// The session is locked, or the screen is off: the lights go down if set (#48).
     locked: bool,
     screen_off: bool,
+    /// The PC is going to sleep or shutting down: the lights are off (see [`App::power_down`]).
+    suspended: bool,
+    /// Sound level and screen colour for the Audio and Screen effects, while used.
+    sensors: crate::sensors::Sensors,
+    /// Raw input, while used: key presses for Reactive and Ripple, and the watch for a
+    /// device that is asleep. The one place that registers it, for both.
+    input: crate::input::Input,
+    studio_ms: u32,
+    /// Known wireless devices that are plugged in but not answering.
+    asleep: Vec<Sleeper>,
+    /// Receivers (USB product id) that reported a device back from sleep: their wireless
+    /// keyboards are sent their profile again on [`TIMER_WAKE`].
+    woken: Vec<u16>,
+    /// Input from a device that is asleep started a search; no watching until it is over, or
+    /// every key typed meanwhile would start it again.
+    input_woke: bool,
+    /// How many more times input may start one (see [`INPUT_WAKES`]).
+    input_wakes_left: u8,
+}
+
+/// A device in [`App::asleep`].
+struct Sleeper {
+    pid: u16,
+    name: String,
+    kind: Option<Kind>,
 }
 
 /// What clicking a notification does.
@@ -157,6 +229,17 @@ pub fn request_update(r: Release) -> bool {
         }
         *REQUESTED_UPDATE.lock().unwrap_or_else(|p| p.into_inner()) = Some(r);
         PostMessageW(tray, WM_START_UPDATE, 0, 0) != 0
+    }
+}
+
+/// The editor's server rescanned by itself (its Rescan button, a request that failed): let
+/// the tray follow who is asleep now. Nothing to do when no tray is running (`--serve`).
+pub fn rescanned() {
+    unsafe {
+        let tray = FindWindowW(wide(CLASS_NAME).as_ptr(), null());
+        if !tray.is_null() {
+            PostMessageW(tray, WM_RESCANNED, 0, 0);
+        }
     }
 }
 
@@ -183,6 +266,8 @@ fn now_secs() -> u64 {
 enum DeviceEvent {
     Dpi { key: String, x: u16, y: u16 },
     OnboardProfile(u8),
+    /// The receiver with this USB product id reports a wireless device back from sleep.
+    Awake { pid: u16 },
 }
 
 /// Listener threads only block on a read, so a small stack is plenty.
@@ -242,6 +327,7 @@ pub fn run() {
             }
         };
 
+        allow_dark_menus();
         let hinstance = GetModuleHandleW(null());
         let class = wide(CLASS_NAME);
         let wc = WNDCLASSW {
@@ -299,7 +385,6 @@ pub fn run() {
                 editor_url: None,
                 profile_items: Vec::new(),
                 apply_all_pending: true,
-                retry_step: 0,
                 synapse_warned: false,
                 low_battery: HashSet::new(),
                 buttons_restored: HashMap::new(),
@@ -318,15 +403,24 @@ pub fn run() {
                 installs,
                 locked: false,
                 screen_off: false,
+                suspended: false,
+                sensors: Default::default(),
+                input: Default::default(),
+                studio_ms: STUDIO_IDLE_MS,
+                asleep: Vec::new(),
+                woken: Vec::new(),
+                input_woke: false,
+                input_wakes_left: INPUT_WAKES,
             })
         });
         log::append("tray started");
         with_app(|app| app.announce_updated());
         with_app(|app| app.rescan());
-        start_retries(hwnd);
+        start_retries(hwnd, false);
         SetTimer(hwnd, TIMER_BATTERY, BATTERY_MS, None);
         SetTimer(hwnd, TIMER_BUTTONS, BUTTONS_MS, None);
         SetTimer(hwnd, TIMER_LIGHTS, LIGHTS_MS, None);
+        SetTimer(hwnd, TIMER_STUDIO, STUDIO_IDLE_MS, None);
         SetTimer(hwnd, TIMER_FIRMWARE, FIRMWARE_FIRST_MS, None);
         if std::env::args().any(|a| a == "--editor") {
             with_app(|app| app.open_editor());
@@ -383,6 +477,12 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             }
             0
         }
+        WM_RESCANNED => {
+            if with_app(|app| app.follow_sleepers()).is_none() {
+                SetTimer(hwnd, TIMER_SLEEPERS, SETTLE_MS, None);
+            }
+            0
+        }
         WM_REPORT_READY => {
             with_app(|app| {
                 if wparam == 1 {
@@ -399,15 +499,31 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         WM_DEVICECHANGE => {
             let event = wparam as u32;
             if (event == DBT_DEVICEARRIVAL || event == DBT_DEVICEREMOVECOMPLETE) && is_razer(lparam) {
+                // A receiver answers before the keyboard or mouse behind it does: after its
+                // dock is plugged back in, the device stays quiet until its next key press.
+                // If this look finds it so, it isn't the last (see `TIMER_RESCAN`).
+                if event == DBT_DEVICEARRIVAL {
+                    RETRY_IF_ASLEEP.store(true, Ordering::Relaxed);
+                }
                 schedule_rescan(hwnd, false);
             }
             TRUE as LRESULT
         }
+        WM_ENDSESSION => {
+            if wparam != 0 {
+                with_app(|app| app.power_down("shutting down"));
+            }
+            0
+        }
         WM_POWERBROADCAST => {
-            if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
+            if wparam as u32 == PBT_APMSUSPEND {
+                with_app(|app| app.power_down("going to sleep"));
+            } else if wparam as u32 == PBT_APMRESUMEAUTOMATIC {
                 log::append("resumed from sleep");
+                with_app(|app| app.power_up());
+                with_app(|app| app.input_wakes_left = INPUT_WAKES);
                 schedule_rescan(hwnd, true);
-                start_retries(hwnd);
+                start_retries(hwnd, false);
             } else if wparam as u32 == PBT_POWERSETTINGCHANGE {
                 let setting = &*(lparam as *const POWERBROADCAST_SETTING);
                 if same_guid(&setting.PowerSetting, &GUID_CONSOLE_DISPLAY_STATE) {
@@ -428,23 +544,75 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
         }
         WM_TIMER if wparam == TIMER_RESCAN => {
             KillTimer(hwnd, TIMER_RESCAN);
-            if with_app(|app| app.rescan()).is_none() {
-                SetTimer(hwnd, TIMER_RESCAN, SETTLE_MS, None);
+            // Taken before the look: an arrival that comes in during it is for the next one.
+            let retry = RETRY_IF_ASLEEP.swap(false, Ordering::Relaxed);
+            let asleep = with_app(|app| {
+                app.rescan();
+                !app.asleep.is_empty()
+            });
+            match asleep {
+                // The retries (as after start and wake) only when this first look left a
+                // known wireless device asleep: each one reopens every device, which a
+                // running Studio animation can show as a stutter.
+                Some(true) if retry => start_retries(hwnd, true),
+                Some(_) => {}
+                // Busy: this look came in during another message. Try it again shortly.
+                None => {
+                    RETRY_IF_ASLEEP.fetch_or(retry, Ordering::Relaxed);
+                    SetTimer(hwnd, TIMER_RESCAN, SETTLE_MS, None);
+                }
             }
             0
         }
         WM_TIMER if wparam == TIMER_RETRY => {
             KillTimer(hwnd, TIMER_RETRY);
+            let chain = RETRY_CHAIN.load(Ordering::Relaxed);
             let next = with_app(|app| {
+                // Retries for a device that was asleep, and none is any more (its input or
+                // the editor's Rescan found it): over, without reopening every device again.
+                // The engine is asked too: the editor's server may have seen a device fall
+                // asleep that `asleep` doesn't hold yet (its `WM_RESCANNED` is still queued).
+                if RETRY_FOR.load(Ordering::Relaxed) == RETRY_FOR_SLEEPER && app.asleep.is_empty() && !app.engine().has_sleeping() {
+                    RETRY_FOR.store(RETRY_FOR_NONE, Ordering::Relaxed);
+                    return None;
+                }
                 app.rescan();
-                app.retry_step += 1;
-                RETRY_DELAYS_MS.get(app.retry_step).copied().or_else(|| {
-                    let more = app.retry_step < RETRY_DELAYS_MS.len() + SLEEPER_RETRIES;
+                // The retries were started over during that rescan: the new timer stands,
+                // and this retry was the old chain's last.
+                if RETRY_CHAIN.load(Ordering::Relaxed) != chain {
+                    return None;
+                }
+                let step = RETRY_STEP.fetch_add(1, Ordering::Relaxed) + 1;
+                let next = RETRY_DELAYS_MS.get(step).copied().or_else(|| {
+                    let more = step < RETRY_DELAYS_MS.len() + SLEEPER_RETRIES;
                     (more && app.engine().has_sleeping()).then_some(SLEEPER_RETRY_MS)
-                })
+                });
+                // The quick retries that input started are over: watch for input again.
+                if app.input_woke && step >= RETRY_DELAYS_MS.len() {
+                    app.input_woke = false;
+                    app.follow_sleepers();
+                }
+                if next.is_none() {
+                    RETRY_FOR.store(RETRY_FOR_NONE, Ordering::Relaxed);
+                }
+                next
             });
-            if let Some(Some(ms)) = next {
-                SetTimer(hwnd, TIMER_RETRY, ms, None);
+            match next {
+                Some(Some(ms)) => {
+                    SetTimer(hwnd, TIMER_RETRY, ms, None);
+                }
+                Some(None) => {}
+                // Busy: this retry came in during another message. Try it again shortly.
+                None => {
+                    SetTimer(hwnd, TIMER_RETRY, SETTLE_MS, None);
+                }
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_SLEEPERS => {
+            KillTimer(hwnd, TIMER_SLEEPERS);
+            if with_app(|app| app.follow_sleepers()).is_none() {
+                SetTimer(hwnd, TIMER_SLEEPERS, SETTLE_MS, None);
             }
             0
         }
@@ -476,10 +644,61 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             });
             0
         }
+        WM_TIMER if wparam == TIMER_STUDIO => {
+            with_app(|app| app.studio_tick());
+            0
+        }
+        WM_INPUT => {
+            // The one handler for both listeners: the Studio's effects get the press, the
+            // watch for a device that is asleep gets who sent the input.
+            let woke = with_app(|app| {
+                let Some(seen) = app.input.read(lparam) else { return false };
+                if let Some(names) = seen.press {
+                    app.engine().studio().press(seen.pid, names);
+                }
+                app.woken_by(seen.pid)
+            });
+            if woke == Some(true) {
+                RETRY_IF_ASLEEP.store(true, Ordering::Relaxed);
+                schedule_rescan(hwnd, false);
+            }
+            // Windows releases the input's buffer here.
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        WM_TIMER if wparam == TIMER_WAKE => {
+            KillTimer(hwnd, TIMER_WAKE);
+            let step = WAKE_STEP.load(Ordering::Relaxed);
+            let last = step + 1 >= WAKE_DELAYS_MS.len();
+            match with_app(|app| app.reapply_after_wake(last)) {
+                Some(()) => {
+                    WAKE_STEP.store(step + 1, Ordering::Relaxed);
+                    if let Some(&ms) = WAKE_DELAYS_MS.get(step + 1) {
+                        SetTimer(hwnd, TIMER_WAKE, ms, None);
+                    }
+                }
+                // Busy: this came in during another message. Try it again shortly.
+                None => {
+                    SetTimer(hwnd, TIMER_WAKE, SETTLE_MS, None);
+                }
+            }
+            0
+        }
         WM_TIMER if wparam == TIMER_FOREGROUND => {
             KillTimer(hwnd, TIMER_FOREGROUND);
             if with_app(|app| app.foreground_changed()).is_none() {
                 SetTimer(hwnd, TIMER_FOREGROUND, FOREGROUND_MS, None);
+            } else {
+                FOREGROUND_AGAIN.store(0, Ordering::Relaxed);
+                SetTimer(hwnd, TIMER_FOREGROUND_AGAIN, FOREGROUND_AGAIN_MS[0], None);
+            }
+            0
+        }
+        WM_TIMER if wparam == TIMER_FOREGROUND_AGAIN => {
+            KillTimer(hwnd, TIMER_FOREGROUND_AGAIN);
+            with_app(|app| app.foreground_changed());
+            let next = FOREGROUND_AGAIN.fetch_add(1, Ordering::Relaxed) + 1;
+            if let Some(&ms) = FOREGROUND_AGAIN_MS.get(next) {
+                SetTimer(hwnd, TIMER_FOREGROUND_AGAIN, ms - FOREGROUND_AGAIN_MS[next - 1], None);
             }
             0
         }
@@ -526,8 +745,16 @@ unsafe extern "system" fn on_foreground(_: HWINEVENTHOOK, _: u32, _: HWND, _: i3
 }
 
 /// Rescan a few more times over the next minute (new devices get their profile).
-fn start_retries(hwnd: HWND) {
-    with_app(|app| app.retry_step = 0);
+/// `sleeper`: for a device that is asleep, not after start or wake. Retries after start or
+/// wake that are still running stay what they are, and start over.
+fn start_retries(hwnd: HWND, sleeper: bool) {
+    if !sleeper {
+        RETRY_FOR.store(RETRY_FOR_ALL, Ordering::Relaxed);
+    } else if RETRY_FOR.load(Ordering::Relaxed) == RETRY_FOR_NONE {
+        RETRY_FOR.store(RETRY_FOR_SLEEPER, Ordering::Relaxed);
+    }
+    RETRY_STEP.store(0, Ordering::Relaxed);
+    RETRY_CHAIN.fetch_add(1, Ordering::Relaxed);
     unsafe { SetTimer(hwnd, TIMER_RETRY, RETRY_DELAYS_MS[0], None) };
 }
 
@@ -544,18 +771,25 @@ impl App {
 
     fn rescan(&mut self) {
         let apply_all = std::mem::take(&mut self.apply_all_pending);
-        let (reports, new_names, synapse) = {
+        let (reports, new_names, gone, synapse) = {
             let mut engine = self.engine();
+            let before: Vec<(String, String)> = engine.devices().iter().map(|d| (d.key(), engine.label(d))).collect();
             let new = engine.rescan();
             let names: Vec<String> =
                 engine.profile_devices().into_iter().filter(|d| new.contains(&d.id)).map(|d| d.label).collect();
-            let targets = if apply_all { engine.all_keys() } else { new };
-            (engine.apply(&targets), names, engine.synapse().to_vec())
+            let now = engine.all_keys();
+            let gone: Vec<String> = before.into_iter().filter(|(key, _)| !now.contains(key)).map(|(_, name)| name).collect();
+            let targets = if apply_all { now } else { new };
+            (engine.apply(&targets), names, gone, engine.synapse().to_vec())
         };
+        if !gone.is_empty() {
+            log::append(&format!("gone: {}", gone.join(", ")));
+        }
         if !new_names.is_empty() {
             log::append(&format!("found: {}", new_names.join(", ")));
         }
-        self.notify_failures(&reports);
+        self.follow_sleepers();
+        self.notify_failures(&reports, false);
         self.warn_synapse(&synapse);
         self.check_battery();
         self.start_listeners();
@@ -565,10 +799,126 @@ impl App {
         }
     }
 
+    /// Note which known wireless devices are plugged in but not answering, and watch for
+    /// input from them: the first key press or movement means the device is awake, and
+    /// starts the search. Called after everything that may change who is asleep.
+    fn follow_sleepers(&mut self) {
+        let asleep: Vec<Sleeper> =
+            self.engine().sleeping().map(|u| Sleeper { pid: u.pid, name: u.name.clone(), kind: u.kind }).collect();
+        let fresh: Vec<&str> =
+            asleep.iter().filter(|s| !self.asleep.iter().any(|old| old.pid == s.pid)).map(|s| s.name.as_str()).collect();
+        if asleep.is_empty() {
+            (self.input_woke, self.input_wakes_left) = (false, INPUT_WAKES);
+        }
+        let watch = !self.input_woke && self.input_wakes_left > 0;
+        let keys = watch && asleep.iter().any(|s| matches!(s.kind, Some(Kind::Keyboard | Kind::Keypad)));
+        let mice = watch && asleep.iter().any(|s| s.kind == Some(Kind::Mouse));
+        self.input.watch(self.hwnd, keys, mice);
+        if !fresh.is_empty() {
+            let how = if self.input.watching() { ", looking again at its next key press or movement" } else { "" };
+            log::append(&format!("not answering: {} (asleep?){how}", fresh.join(", ")));
+        }
+        self.asleep = asleep;
+    }
+
+    /// Send the profile that applies now to the wireless keyboards that woke with the
+    /// on-board one. `last` is the final try, which is the one that is logged.
+    fn reapply_after_wake(&mut self, last: bool) {
+        let pids = if last { std::mem::take(&mut self.woken) } else { self.woken.clone() };
+        let settings = TraySettings::load();
+        let mut engine = self.engine();
+        let keys: Vec<String> = pids.iter().flat_map(|&pid| engine.wireless_keyboards_on(pid)).collect();
+        if keys.is_empty() {
+            // Not found again yet (see `DeviceEvent::Awake`): look once more before the next try.
+            if !last && pids.iter().any(|&pid| engine.keyboard_receiver(pid)) {
+                unsafe { SetTimer(self.hwnd, TIMER_RESCAN, SETTLE_MS, None) };
+            }
+            return;
+        }
+        // The window in front decides which profile that is, as after a focus change.
+        if !settings.auto_switch_off {
+            engine.set_foreground(apps::foreground());
+        }
+        let reports = engine.apply_woken(&keys);
+        if last {
+            let what: Vec<String> = reports.iter().map(|r| format!("{} -> {}", r.device, r.profile)).collect();
+            log::append(&format!("keyboard woke: {}", what.join(", ")));
+        }
+    }
+
+    /// Input from this Razer product arrived. True when it is one that is asleep: it is
+    /// awake, so look for it.
+    fn woken_by(&mut self, pid: u16) -> bool {
+        if self.input_woke || self.input_wakes_left == 0 {
+            return false;
+        }
+        let Some(sleeper) = self.asleep.iter().find(|s| s.pid == pid) else { return false };
+        log::append(&format!("input from {}: looking for it again", sleeper.name));
+        self.input_woke = true;
+        self.input_wakes_left -= 1;
+        // A mouse reports a thousand times a second: no more input for the watch until this
+        // search is over. What the Studio listens to stays registered.
+        self.input.watch(self.hwnd, false, false);
+        true
+    }
+
     /// The lights go down while the PC is locked or its screen is off, if that's set (#48),
     /// and come back after.
+    /// One frame of layered lighting, then the sensors, the key listener and the timer's
+    /// pace set to what the scenes need now.
+    fn studio_tick(&mut self) {
+        let (busy, (keys, audio, screen), senses) = {
+            let engine = self.engine();
+            for r in engine.studio_tick().iter().filter(|r| !r.failures.is_empty()) {
+                log::append(&format!("lighting back to {} on {}: {}", r.profile, r.device, r.failures.join("; ")));
+            }
+            let studio = engine.studio();
+            (studio.busy(), studio.wants(), studio.senses.clone())
+        };
+        self.sensors.want(audio, screen, &senses);
+        self.input.want(self.hwnd, keys);
+        let ms = if busy { STUDIO_FRAME_MS } else { STUDIO_IDLE_MS };
+        if ms != self.studio_ms {
+            self.studio_ms = ms;
+            unsafe { SetTimer(self.hwnd, TIMER_STUDIO, ms, None) };
+        }
+    }
+
+    /// If set, the lights of devices that keep power while the PC sleeps or is off go
+    /// down: a wireless keyboard charging on its cable would shine all night. Only those
+    /// (see [`Engine::powered_in_sleep`]), so this is one awake device, quick enough for the
+    /// second or two Windows gives.
+    fn power_down(&mut self, why: &str) {
+        if !TraySettings::load().sleep_lights_off {
+            return;
+        }
+        let started = Instant::now();
+        let charging: Vec<String> = self.batteries.iter().filter(|b| matches!(b.charge, Some(ChargeState::Charging | ChargeState::Full))).map(|b| b.key.clone()).collect();
+        let keys = self.engine().powered_in_sleep(&charging);
+        if keys.is_empty() {
+            return;
+        }
+        self.suspended = true;
+        let mut engine = self.engine();
+        let missed = engine.power_down(&keys, &POWER_DOWN_STEPS, POWER_DOWN_STEP);
+        let missed = if missed.is_empty() { String::new() } else { format!("; not answering: {}", engine.names(&missed)) };
+        log::append(&format!("{why}: lights off on {} ({} ms){missed}", engine.names(&keys), started.elapsed().as_millis()));
+    }
+
+    /// Back from sleep: the lights as the lock and the screen say, as before it.
+    fn power_up(&mut self) {
+        if !std::mem::take(&mut self.suspended) {
+            return;
+        }
+        self.engine().lights_back();
+        self.set_away(self.locked, self.screen_off);
+    }
+
     fn set_away(&mut self, locked: bool, screen_off: bool) {
         (self.locked, self.screen_off) = (locked, screen_off);
+        if self.suspended {
+            return;
+        }
         let percent = TraySettings::load().away_percent().filter(|_| locked || screen_off);
         let mut engine = self.engine();
         match percent {
@@ -589,7 +939,7 @@ impl App {
     /// something: no polling, nothing runs in between.
     fn start_listeners(&self) {
         let paths = self.engine().event_paths();
-        for (key, path) in paths {
+        for (key, pid, path) in paths {
             if !self.listening.lock().unwrap_or_else(|p| p.into_inner()).insert(path.clone()) {
                 continue;
             }
@@ -610,6 +960,10 @@ impl App {
                             y: u16::from_be_bytes([buf[4], buf[5]]),
                         },
                         (3.., 0x05, 0x01) => DeviceEvent::OnboardProfile(buf[2]),
+                        // Kind 9, seen on the DeathStalker V2 Pro's Multi-Dongle (0290) only:
+                        // `05 09 02` when the keyboard goes to sleep, `05 09 03` when it comes
+                        // back, at the same moment as its paired list (00:BF) changes.
+                        (3.., 0x05, 0x09) if buf[2] == 3 => DeviceEvent::Awake { pid },
                         _ => continue,
                     };
                     if tx.send(event).is_err() {
@@ -633,6 +987,27 @@ impl App {
                     if !TraySettings::load().popups_off {
                         osd::show(&if x == y { format!("{x} DPI") } else { format!("{x} × {y} DPI") });
                     }
+                }
+                DeviceEvent::Awake { pid } => {
+                    // The keyboard may still be listed as asleep now, so which ones are on this
+                    // receiver is looked up at each try.
+                    if !self.woken.contains(&pid) {
+                        self.woken.push(pid);
+                    }
+                    // A scan while it slept dropped the keyboard from the list, and when another
+                    // device answers on the same receiver nothing marks it asleep: look for it
+                    // now. The tries below then find it, as it may not act on its first profile.
+                    let missing = {
+                        let engine = self.engine();
+                        engine.wireless_keyboards_on(pid).is_empty() && engine.keyboard_receiver(pid)
+                    };
+                    if missing {
+                        log::append(&format!("receiver {pid:04X}: a device is back, looking for it"));
+                        RETRY_IF_ASLEEP.store(true, Ordering::Relaxed);
+                        unsafe { SetTimer(self.hwnd, TIMER_RESCAN, SETTLE_MS, None) };
+                    }
+                    WAKE_STEP.store(0, Ordering::Relaxed);
+                    unsafe { SetTimer(self.hwnd, TIMER_WAKE, WAKE_DELAYS_MS[0], None) };
                 }
                 DeviceEvent::OnboardProfile(n) => {
                     if !TraySettings::load().popups_off {
@@ -661,7 +1036,7 @@ impl App {
         if !settings.popups_off {
             osd::show(&format!("{} profile", names.join(", ")));
         }
-        self.notify_failures(&reports);
+        self.notify_failures(&reports, false);
         self.update_tooltip();
     }
 
@@ -692,21 +1067,27 @@ impl App {
             log::append(&format!("{}: button remaps were gone (asleep?), sent {} again", report.device, report.profile));
         }
         let reports: Vec<ApplyReport> = restored.into_iter().map(|(_, r)| r).collect();
-        self.notify_failures(&reports);
+        self.notify_failures(&reports, false);
     }
 
     fn check_battery(&mut self) {
+        use secbird_core::blackshark::ChargeState;
         self.engine().refresh_battery_lights();
         let batteries = self.engine().batteries();
         let settings = TraySettings::load();
         let low = settings.low_battery();
         for b in &batteries {
-            if b.charging || b.percent >= low.saturating_add(10) {
+            if matches!(b.charge, Some(ChargeState::Charging | ChargeState::Full))
+                || b.percent.is_some_and(|percent| percent >= low.saturating_add(10))
+            {
                 self.low_battery.remove(&b.key);
-            } else if b.percent <= low && self.low_battery.insert(b.key.clone()) {
-                log::append(&format!("low battery: {} {}%", b.name, b.percent));
-                if !settings.battery_warning_off {
-                    self.balloon("Battery low", &format!("{}: {}%", b.name, b.percent));
+            } else if let Some(percent) = b.percent.filter(|&percent| percent <= low)
+            {
+                if self.low_battery.insert(b.key.clone()) {
+                    log::append(&format!("low battery: {} {percent}%", b.name));
+                    if !settings.battery_warning_off {
+                        self.balloon("Battery low", &format!("{}: {percent}%", b.name));
+                    }
                 }
             }
         }
@@ -732,6 +1113,7 @@ impl App {
     }
 
     fn update_tooltip(&self) {
+        use secbird_core::blackshark::ChargeState;
         let mut text = format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
         let engine = self.engine();
         if engine.all_keys().is_empty() {
@@ -745,11 +1127,16 @@ impl App {
                     active = format!("{now} (auto: {exe})");
                 }
             }
-            let battery = match self.batteries.iter().find(|b| b.key == dev.key()) {
-                Some(b) if b.charging => format!(" · {}% charging", b.percent),
-                Some(b) => format!(" · {}%", b.percent),
-                None => String::new(),
-            };
+            let mut battery = String::new();
+            if let Some(b) = self.batteries.iter().find(|b| b.key == dev.key()) {
+                if let Some(percent) = b.percent {
+                    battery = format!(" · {percent}%");
+                }
+                if let Some(charge @ (ChargeState::Charging | ChargeState::Full)) = b.charge {
+                    battery.push_str(if b.percent.is_some() { " " } else { " · " });
+                    battery.push_str(charge.as_str());
+                }
+            }
             text.push_str(&format!("\n{}: {active}{battery}", engine.label(dev)));
         }
         for device in engine.profile_devices().into_iter().filter(|device| device.id.starts_with("camera:")) {
@@ -766,16 +1153,19 @@ impl App {
         }
     }
 
-    fn notify_failures(&self, reports: &[ApplyReport]) {
-        let lines: Vec<String> = reports
-            .iter()
-            .filter(|r| !r.failures.is_empty())
-            .map(|r| format!("{} ({}): {}", r.device, r.profile, r.failures.join("; ")))
-            .collect();
-        if !lines.is_empty() {
-            for line in &lines {
-                log::append(&format!("apply failed: {line}"));
+    /// Tell about settings a device refused. A wireless device that answered nothing is off or
+    /// asleep: that goes to the log only, as it is sent its profile again when it wakes.
+    /// `always` is for what a person just asked for, where silence would look like a bug.
+    fn notify_failures(&self, reports: &[ApplyReport], always: bool) {
+        let mut lines: Vec<String> = Vec::new();
+        for r in reports.iter().filter(|r| !r.failures.is_empty()) {
+            let line = format!("{} ({}): {}", r.device, r.profile, r.failures.join("; "));
+            log::append(&format!("apply failed: {line}"));
+            if always || !r.asleep {
+                lines.push(line);
             }
+        }
+        if !lines.is_empty() {
             self.balloon("Some settings could not be applied", &lines.join("\n"));
         }
     }
@@ -813,7 +1203,7 @@ impl App {
             engine
                 .devices()
                 .iter()
-                .filter_map(|d| d.firmware_version().ok().map(|v| (d.key(), engine.label(d), d.pid, v)))
+                .filter_map(|d| d.firmware_version().ok().map(|v| (d.key(), engine.label(d), d.model, v)))
                 .collect()
         };
         if devices.is_empty() {
@@ -1021,11 +1411,22 @@ impl App {
             append(menu, MF_STRING | MF_GRAYED, 0, "No Razer devices found");
         }
         for dev in engine.profile_devices() {
-            append(menu, MF_STRING | MF_GRAYED, 0, &dev.label);
-            for name in dev.profiles {
+            let (names, active) = (dev.profiles, dev.active);
+            // A long list goes in a submenu, so Exit stays on screen (#107).
+            let target = if names.len() > INLINE_PROFILES {
+                let sub = CreatePopupMenu();
+                let label = format!("{}: {active}", dev.label);
+                AppendMenuW(menu, MF_POPUP, sub as usize, wide(&label).as_ptr());
+                sub
+            } else {
+                append(menu, MF_STRING | MF_GRAYED, 0, &dev.label);
+                menu
+            };
+            let indent = if target == menu { "    " } else { "" };
+            for name in names {
                 let id = ID_PROFILE_BASE + self.profile_items.len() as u32;
-                let check = if name == dev.active { MF_CHECKED } else { MF_UNCHECKED };
-                append(menu, MF_STRING | check, id as usize, &format!("    {name}"));
+                let check = if name == active { MF_CHECKED } else { MF_UNCHECKED };
+                append(target, MF_STRING | check, id as usize, &format!("{indent}{name}"));
                 self.profile_items.push((dev.id.clone(), name));
             }
         }
@@ -1098,6 +1499,7 @@ impl App {
                 }
             }
             ID_EXIT => unsafe {
+                self.engine().studio_stop();
                 DestroyWindow(self.hwnd);
             },
             id if id >= ID_PROFILE_BASE => {
@@ -1105,7 +1507,7 @@ impl App {
                 if let Some((key, name)) = self.profile_items.get(idx).cloned() {
                     let result = self.engine().switch_profile(&key, &name);
                     match result {
-                        Ok(reports) => self.notify_failures(&reports),
+                        Ok(reports) => self.notify_failures(&reports, true),
                         Err(e) => self.balloon("Could not switch profile", &e.to_string()),
                     }
                     self.update_tooltip();
@@ -1119,6 +1521,27 @@ impl App {
 /// Open a web page in the default browser.
 fn open_url(url: &str) {
     unsafe { ShellExecuteW(null_mut(), wide("open").as_ptr(), wide(url).as_ptr(), null(), null(), SW_SHOWNORMAL) };
+}
+
+/// A device with more profiles than this lists them in a submenu.
+const INLINE_PROFILES: usize = 6;
+
+/// Draw the tray menu dark when Windows apps are set to dark. uxtheme's
+/// SetPreferredAppMode (ordinal 135, Windows 10 1903 and later) is undocumented, as
+/// for every Win32 app with dark menus; where it is missing the menu stays light.
+unsafe fn allow_dark_menus() {
+    let lib = LoadLibraryW(wide("uxtheme.dll").as_ptr());
+    if lib.is_null() {
+        return;
+    }
+    if let Some(f) = GetProcAddress(lib, 135usize as *const u8) {
+        let set_preferred_app_mode: unsafe extern "system" fn(i32) -> i32 = std::mem::transmute(f);
+        set_preferred_app_mode(1); // AllowDark: follow the Windows app theme
+    }
+    if let Some(f) = GetProcAddress(lib, 136usize as *const u8) {
+        let flush_menu_themes: unsafe extern "system" fn() = std::mem::transmute(f);
+        flush_menu_themes();
+    }
 }
 
 unsafe fn append(menu: HMENU, flags: MENU_ITEM_FLAGS, id: usize, text: &str) {
@@ -1175,7 +1598,9 @@ unsafe fn register_hid_notifications(hwnd: HWND) {
     RegisterDeviceNotificationW(hwnd, &filter as *const _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE);
 }
 
-/// True when a device-change notification names a Razer (VID 1532) interface.
+/// True when a device-change notification names a Razer interface: VID 1532 over USB, or
+/// over Bluetooth, where the path reads `VID&00021532_PID&...` (BLE: `VID&021532_PID&...`) and
+/// some keyboards report vendor 068E instead (#106).
 unsafe fn is_razer(lparam: LPARAM) -> bool {
     let hdr = lparam as *const DEV_BROADCAST_HDR;
     if hdr.is_null() || (*hdr).dbch_devicetype != DBT_DEVTYP_DEVICEINTERFACE {
@@ -1188,7 +1613,12 @@ unsafe fn is_razer(lparam: LPARAM) -> bool {
         len += 1;
     }
     let name = String::from_utf16_lossy(std::slice::from_raw_parts(name_ptr, len));
-    name.to_ascii_uppercase().contains("VID_1532")
+    razer_path(&name)
+}
+
+fn razer_path(name: &str) -> bool {
+    let name = name.to_ascii_uppercase();
+    name.contains("VID_1532") || name.contains("1532_PID&") || name.contains("068E_PID&")
 }
 
 
@@ -1244,5 +1674,19 @@ unsafe fn load_icon() -> HICON {
         LoadIconW(null_mut(), IDI_APPLICATION)
     } else {
         icon as HICON
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::razer_path;
+
+    #[test]
+    fn plug_in_paths_over_usb_and_bluetooth() {
+        assert!(razer_path(r"\?\HID#VID_1532&PID_0099&MI_00#7&1"));
+        assert!(razer_path(r"\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&00021532_PID&008e&Col01#8&2"));
+        assert!(razer_path(r"\?\HID#{00001812-0000-1000-8000-00805f9b34fb}_Dev_VID&021532_PID&00e1&Col01#9&3"));
+        assert!(razer_path(r"\?\HID#{00001124-0000-1000-8000-00805f9b34fb}_VID&0002068e_PID&0291&Col01#a&4"));
+        assert!(!razer_path(r"\?\HID#VID_046D&PID_C52B&MI_00#7&1"));
     }
 }

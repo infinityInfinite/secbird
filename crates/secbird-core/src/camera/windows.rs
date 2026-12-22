@@ -27,6 +27,8 @@ use windows::{
 
 const DEVICE_ENUM: GUID = GUID::from_u128(0x62be5d10_60eb_11d0_bd3b_00a0c911ce86);
 const VIDEO_CATEGORY: GUID = GUID::from_u128(0x860bb310_5d01_11d0_bd3b_00a0c911ce86);
+// Kiyo Pro extension-unit identity: https://github.com/soyersoyer/kiyoproctrls
+// (MIT; independently encoded, see NOTICE). Windows hardware verification: #47.
 const EXTENSION: GUID = GUID::from_u128(0x23e49ed0_1178_4f31_ae52_d2fb8a8d3b48);
 
 enum Request {

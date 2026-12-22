@@ -1,4 +1,6 @@
 //! Independently encoded protocol facts from the public Kiyo Pro controls reference.
+//! Source: https://github.com/soyersoyer/kiyoproctrls (MIT), as recorded in NOTICE.
+//! Hardware verification and screenshots: infinityInfinite/secbird#47, 2026-11-06.
 
 use super::{AutofocusMode, FieldOfView, HdrMode, Setting};
 use crate::Result;
