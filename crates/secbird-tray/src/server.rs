@@ -174,7 +174,8 @@ impl Server {
         let head = format!(
             "HTTP/1.1 {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\n\
              X-Content-Type-Options: nosniff\r\nX-Frame-Options: DENY\r\nReferrer-Policy: no-referrer\r\n\
-             Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:\r\n\
+              Content-Security-Policy: default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; connect-src 'self'; img-src data:; media-src 'self' blob:\r\n\
+              Permissions-Policy: camera=(self), microphone=()\r\n\
              Connection: close\r\n\r\n",
             resp.status,
             resp.content_type,
@@ -203,7 +204,10 @@ impl Server {
                 let settings = crate::settings::TraySettings::load();
                 let page = PAGE.replace("{{LOGO}}", &logo)
                     .replace("{{I18N}}", I18N)
-                    .replace("{{EDITOR_LANGUAGE}}", settings.editor_language());
+                    .replace("{{EDITOR_LANGUAGE}}", settings.editor_language())
+                    .replace("{{CAMERA_PREVIEW_JS}}", include_str!("camera-preview.js"))
+                    .replace("{{CAMERA_CONTROLS_JS}}", include_str!("camera-controls.js"))
+                    .replace("{{EDITOR_PROFILES_JS}}", include_str!("editor-profiles.js"));
                 Response { status: "200 OK", content_type: "text/html; charset=utf-8", body: page.into_bytes() }
             } else {
                 Response::text("403 Forbidden", "Open the editor from the Secretarybird tray menu.")
@@ -224,8 +228,10 @@ impl Server {
             ("GET", "/api/apps") => Ok(json!({ "apps": crate::apps::running() })),
             ("GET", "/api/live") => {
                 let (seq, dpi) = engine.live_dpi();
+                let mut store = Store::load(&config_dir().join("profiles.json")).unwrap_or_default();
                 let dpi = dpi.iter().map(|(k, (x, y))| (k.clone(), json!([x, y]))).collect::<serde_json::Map<_, _>>();
-                Ok(json!({ "seq": seq, "dpi": dpi, "list": engine.list_seq() }))
+                Ok(json!({ "seq": seq, "dpi": dpi, "list": engine.list_seq(),
+                    "cameras": crate::camera::device_list_json(engine.cameras(), &mut store, engine.foreground()) }))
             }
             ("POST", "/api/rescan") => {
                 engine.rescan();
@@ -439,6 +445,7 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
 }
 
 fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
+    if let Some(result) = crate::camera::post(engine, path, body) { return result; }
     let b: Body = serde_json::from_slice(body).map_err(|e| Error::InvalidArg(e.to_string()))?;
     if path == "/api/sync" {
         return sync(engine, &b.color, &b.effect);
@@ -854,9 +861,12 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
 }
 
 fn state(engine: &Engine) -> Value {
+    let mut store = Store::load(&config_dir().join("profiles.json")).unwrap_or_default();
     json!({
         "version": env!("CARGO_PKG_VERSION"),
-        "devices": engine.devices().iter().map(device_json).collect::<Vec<_>>(),
+        "devices": engine.devices().iter().map(device_json)
+            .chain(crate::camera::device_list_json(engine.cameras(), &mut store, engine.foreground())).collect::<Vec<_>>(),
+        "camera_error": engine.camera_error(),
         "unsupported": engine.unsupported().iter().map(|u| json!({
             "pid": format!("{:04X}", u.pid), "name": u.name, "reason": u.reason,
         })).collect::<Vec<_>>(),
@@ -935,6 +945,7 @@ fn device_json(dev: &Device) -> Value {
         Some(Kind::Keypad) => "keypad",
         Some(Kind::Laptop) => "laptop",
         Some(Kind::Accessory) => "accessory",
+        Some(Kind::Webcam) => "webcam",
         None => "unknown",
     };
     json!({
@@ -1008,5 +1019,20 @@ mod tests {
         assert_eq!(base64(b"fo"), "Zm8=");
         assert_eq!(base64(b"foo"), "Zm9v");
         assert_eq!(base64(b"foobar"), "Zm9vYmFy");
+    }
+
+    #[test]
+    fn camera_routes_require_token_and_same_origin_host() {
+        use super::*;
+        let server = Server { port: 12345, token: "secret".into(), engine: Arc::new(Mutex::new(Engine::new().unwrap())) };
+        for (host, origin, token) in [
+            ("127.0.0.1:12345", "http://127.0.0.1:12345", "wrong"),
+            ("evil.example:12345", "http://127.0.0.1:12345", "secret"),
+            ("127.0.0.1:12345", "http://evil.example", "secret"),
+        ] {
+            let request = Request { method: "POST".into(), path: "/api/camera".into(), query: String::new(),
+                headers: vec![("host".into(), host.into()), ("origin".into(), origin.into()), ("x-secbird-token".into(), token.into())], body: b"{}".to_vec() };
+            assert_eq!(server.route(&request).status, "403 Forbidden");
+        }
     }
 }

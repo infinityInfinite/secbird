@@ -3,6 +3,12 @@
 ## [Unreleased]
 
 ### Added
+- Windows support for the Razer Kiyo Pro (RZ19-0364): HDR, HDR mode, field of view,
+  autofocus strategy, driver-reported image controls, and profiles. Optional video-only preview
+  runs in the browser, requests no microphone, and stops when the editor is hidden.
+  Affordall reported hardware verification with screenshots on Windows in #47 (2026-11-06).
+  Automated camera-backend and preview tests cover failures and profile isolation; this update
+  has not been re-tested on physical hardware.
 - Settings → "Lights off when the PC sleeps" (off by default): a wireless keyboard charging on its
   cable while on its receiver stays powered when the PC sleeps or shuts down, and shone all night.
   Its lights now fade out then and come back on wake. Only that case: on the cable alone or the

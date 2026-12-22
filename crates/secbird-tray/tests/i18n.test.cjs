@@ -48,10 +48,16 @@ test('translations never introduce an unknown interpolation placeholder', () => 
 });
 
 test('the embedded editor and localization scripts parse without browser dependencies', () => {
-  const html = fs.readFileSync(path.join(__dirname, '../src/editor.html'), 'utf8')
-    .replace('{{I18N}}', fs.readFileSync(path.join(__dirname, '../src/i18n.js'), 'utf8'));
+  let html = fs.readFileSync(path.join(__dirname, '../src/editor.html'), 'utf8');
+  for (const [placeholder, file] of [
+    ['I18N', 'i18n.js'],
+    ['CAMERA_PREVIEW_JS', 'camera-preview.js'],
+    ['CAMERA_CONTROLS_JS', 'camera-controls.js'],
+    ['EDITOR_PROFILES_JS', 'editor-profiles.js'],
+  ]) html = html.replace(`{{${placeholder}}}`, fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'));
   const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)];
-  assert.equal(scripts.length, 2);
+  assert.equal(scripts.length, 5);
+  assert.doesNotMatch(scripts.map(([, script]) => script).join('\n'), /\{\{[A-Z_]+\}\}/);
   for (const [, script] of scripts) assert.doesNotThrow(() => new vm.Script(script));
 });
 

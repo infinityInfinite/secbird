@@ -776,7 +776,7 @@ impl App {
             let before: Vec<(String, String)> = engine.devices().iter().map(|d| (d.key(), engine.label(d))).collect();
             let new = engine.rescan();
             let names: Vec<String> =
-                engine.devices().iter().filter(|d| new.contains(&d.key())).map(|d| engine.label(d)).collect();
+                engine.profile_devices().into_iter().filter(|d| new.contains(&d.id)).map(|d| d.label).collect();
             let now = engine.all_keys();
             let gone: Vec<String> = before.into_iter().filter(|(key, _)| !now.contains(key)).map(|(_, name)| name).collect();
             let targets = if apply_all { now } else { new };
@@ -1116,7 +1116,7 @@ impl App {
         use secbird_core::blackshark::ChargeState;
         let mut text = format!("{APP_NAME} {}", env!("CARGO_PKG_VERSION"));
         let engine = self.engine();
-        if engine.devices().is_empty() {
+        if engine.all_keys().is_empty() {
             text.push_str("\nNo Razer devices");
         }
         for dev in engine.devices() {
@@ -1138,6 +1138,9 @@ impl App {
                 }
             }
             text.push_str(&format!("\n{}: {active}{battery}", engine.label(dev)));
+        }
+        for device in engine.profile_devices().into_iter().filter(|device| device.id.starts_with("camera:")) {
+            text.push_str(&format!("\n{}: {}", device.label, device.active));
         }
         if !engine.synapse().is_empty() {
             text.push_str("\nSynapse is running");
@@ -1404,19 +1407,19 @@ impl App {
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         let engine = self.engine.clone();
         let engine = engine.lock().unwrap_or_else(|p| p.into_inner());
-        if engine.devices().is_empty() {
+        if engine.all_keys().is_empty() {
             append(menu, MF_STRING | MF_GRAYED, 0, "No Razer devices found");
         }
-        for dev in engine.devices() {
-            let (names, active) = Engine::profiles(dev);
+        for dev in engine.profile_devices() {
+            let (names, active) = (dev.profiles, dev.active);
             // A long list goes in a submenu, so Exit stays on screen (#107).
             let target = if names.len() > INLINE_PROFILES {
                 let sub = CreatePopupMenu();
-                let label = format!("{}: {active}", engine.label(dev));
+                let label = format!("{}: {active}", dev.label);
                 AppendMenuW(menu, MF_POPUP, sub as usize, wide(&label).as_ptr());
                 sub
             } else {
-                append(menu, MF_STRING | MF_GRAYED, 0, &engine.label(dev));
+                append(menu, MF_STRING | MF_GRAYED, 0, &dev.label);
                 menu
             };
             let indent = if target == menu { "    " } else { "" };
@@ -1424,7 +1427,7 @@ impl App {
                 let id = ID_PROFILE_BASE + self.profile_items.len() as u32;
                 let check = if name == active { MF_CHECKED } else { MF_UNCHECKED };
                 append(target, MF_STRING | check, id as usize, &format!("{indent}{name}"));
-                self.profile_items.push((dev.key(), name));
+                self.profile_items.push((dev.id.clone(), name));
             }
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
@@ -1587,6 +1590,11 @@ unsafe fn register_hid_notifications(hwnd: HWND) {
     filter.dbcc_size = size_of::<DEV_BROADCAST_DEVICEINTERFACE_W>() as u32;
     filter.dbcc_devicetype = DBT_DEVTYP_DEVICEINTERFACE;
     filter.dbcc_classguid = GUID_DEVINTERFACE_HID;
+    RegisterDeviceNotificationW(hwnd, &filter as *const _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE);
+    // UVC cameras do not necessarily expose any HID interface.
+    filter.dbcc_classguid = windows_sys::core::GUID::from_u128(0x65e8773d_8f56_11d0_a3b9_00a0c9223196);
+    RegisterDeviceNotificationW(hwnd, &filter as *const _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE);
+    filter.dbcc_classguid = windows_sys::core::GUID::from_u128(0xe5323777_f976_4f5b_9b55_b94699c46e44);
     RegisterDeviceNotificationW(hwnd, &filter as *const _ as *const c_void, DEVICE_NOTIFY_WINDOW_HANDLE);
 }
 
