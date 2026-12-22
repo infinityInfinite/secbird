@@ -126,7 +126,8 @@ impl Engine {
     /// with its buttons), as (device key, path). On the Basilisk V3 that is interface 1,
     /// collection 5 (usage 0001:0000, 16-byte reports); its sibling with the same usage
     /// stays silent, so listening to both costs nothing.
-    pub fn event_paths(&self) -> Vec<(String, std::ffi::CString)> {
+    /// The event collections to listen on: the device's key, its USB product id and the path.
+    pub fn event_paths(&self) -> Vec<(String, u16, std::ffi::CString)> {
         self.devices
             .iter()
             .flat_map(|dev| {
@@ -138,7 +139,7 @@ impl Engine {
                             && i.usage_page() == 0x0001
                             && i.usage() == 0x0000
                     })
-                    .map(move |i| (dev.key(), i.path().to_owned()))
+                    .map(move |i| (dev.key(), dev.pid, i.path().to_owned()))
             })
             .collect()
     }
@@ -410,6 +411,52 @@ impl Engine {
         failed
     }
 
+    /// Devices that keep power while the PC sleeps or is off, and so stay lit: a wireless
+    /// keyboard charging on its cable while it is on its receiver. Seen as two devices with
+    /// one serial (on the cable and on the receiver), or as a wireless one that is charging
+    /// (`charging`, keys from the last battery check: nothing is asked of the devices here).
+    /// On a cable alone, or on the receiver alone, they go dark by themselves.
+    pub fn powered_in_sleep(&self, charging: &[String]) -> Vec<String> {
+        let wireless = |d: &Device| d.spec.as_ref().is_some_and(|s| s.wireless);
+        self.devices
+            .iter()
+            .filter(|d| {
+                let twin = !d.serial.is_empty()
+                    && self.devices.iter().any(|o| o.serial == d.serial && wireless(o) != wireless(d));
+                twin || (wireless(d) && charging.contains(&d.key()))
+            })
+            .map(|d| d.key())
+            .collect()
+    }
+
+    /// The lights of these devices down in `steps` (percent of the saved level), `pause`
+    /// apart, then off; not saved, so they come back with [`Engine::lights_back`]. The
+    /// saved level is read once. Returns the keys of the devices that missed the last step.
+    pub fn power_down(&mut self, keys: &[String], steps: &[u8], pause: Duration) -> Vec<String> {
+        let Ok(mut store) = Self::store() else { return Vec::new() };
+        let zones: Vec<(&Device, u8, u8)> = self
+            .devices
+            .iter()
+            .filter(|d| keys.contains(&d.key()) && !store.for_device(d).lighting_off)
+            .flat_map(|d| d.spec.iter().flat_map(|s| s.leds.iter().map(|l| l.id)).map(move |led| (d, led)))
+            .filter_map(|(d, led)| d.brightness(led).ok().map(|saved| (d, led, saved)))
+            .collect();
+        if zones.is_empty() {
+            return Vec::new();
+        }
+        for &percent in steps {
+            for &(d, led, saved) in &zones {
+                let _ = d.set_brightness_live(led, (saved as u32 * percent as u32 / 100) as u8);
+            }
+            std::thread::sleep(pause);
+        }
+        let mut missed: Vec<String> =
+            zones.iter().filter(|(d, led, _)| d.set_brightness_live(*led, 0).is_err()).map(|(d, _, _)| d.key()).collect();
+        missed.dedup();
+        self.away.get_or_insert(0);
+        missed
+    }
+
     /// The editor's light finder shows one light at a time; don't paint over it. A finder
     /// left open (a closed browser never says) stops pausing after a while.
     pub fn pause_frames(&mut self, pause: bool) {
@@ -529,6 +576,34 @@ impl Engine {
             .collect()
     }
 
+    /// A wireless keyboard's receiver, by the device database: worth looking for a keyboard
+    /// that is missing from the list when it reports a device back.
+    pub fn keyboard_receiver(&self, pid: u16) -> bool {
+        let db = Db::load(Some(&config_dir().join("devices.json"))).or_else(|_| Db::builtin()).unwrap_or_default();
+        db.get(pid).is_some_and(|s| s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad))
+    }
+
+    /// The wireless keyboards reached through the receiver with this product id: the ones to
+    /// send their profile again when it reports a device back from sleep.
+    pub fn wireless_keyboards_on(&self, pid: u16) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter(|d| d.pid == pid && d.spec.as_ref().is_some_and(|s| s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad)))
+            .map(|d| d.key())
+            .collect()
+    }
+
+    /// [`Engine::apply`] for devices that woke and came back with their own colors: while
+    /// away, the lights are sent anyway and dimmed again, as they were before the sleep.
+    pub fn apply_woken(&mut self, keys: &[String]) -> Vec<ApplyReport> {
+        let away = self.away.take();
+        let reports = self.apply(keys);
+        if let Some(percent) = away {
+            self.lights_away(percent);
+        }
+        reports
+    }
+
     /// Wireless mice that dropped their button remaps while asleep (#45) get them back.
     /// `skip` holds keys re-sent moments ago, left alone so a mouse that keeps losing
     /// them isn't written over and over. Returns the keys re-sent, with their reports.
@@ -628,7 +703,7 @@ impl Engine {
 
     /// Menu/tooltip label: the name, plus a serial tail when several units share it.
     pub fn label(&self, dev: &Device) -> String {
-        let twins = self.devices.iter().filter(|d| d.pid == dev.pid).count();
+        let twins = self.devices.iter().filter(|d| d.model == dev.model).count();
         match dev.serial.len() {
             n if twins > 1 && n > 0 => format!("{} ({})", dev.name(), &dev.serial[n.saturating_sub(4)..]),
             _ => dev.name(),

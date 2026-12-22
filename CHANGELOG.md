@@ -3,12 +3,20 @@
 ## [Unreleased]
 
 ### Added
+- Settings → "Lights off when the PC sleeps" (off by default): a wireless keyboard charging on its
+  cable while on its receiver stays powered when the PC sleeps or shuts down, and shone all night.
+  Its lights now fade out then and come back on wake. Only that case: on the cable alone or the
+  receiver alone the keyboard goes dark by itself, and nothing else is touched. Needs the newer
+  lighting commands; older keyboards (BlackWidow Chroma, standard lighting) stay lit (#123, thanks
+  Mitch4ever).
 - BlackShark V2 Pro (2020, `0528`): the wireless receiver is listed and shows whether the headset
   is connected, its battery level, and charging or fully charged, using a read-only status query.
   The percentage is hidden while charging, when the headset reports it wrong (#119, thanks
   ZipitoOverkill).
 - BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes)
   and read the setting back from the headset. A 15-minute idle shutdown was verified on Windows.
+- BlackWidow V4 Tenkeyless HyperSpeed Low-Profile (`02D2`, on its HyperSpeed dongle): lighting,
+  battery, polling rate and key remaps (#133). The Cobra Pro gets its underglow zone (#133).
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
@@ -16,16 +24,34 @@
   Jmatt110). Keypads and keyboards that refuse our key remap may answer those (#49, #58, #60, #77).
 - `secbird report` lists the LEDs that answer the older lighting commands, on devices that use
   them or show no zones under the newer ones (#101).
+- Multiple on-board profile slots on mice with on-board profile memory (Naga V3 Pro and Basilisk
+  V3): list, create, switch, and delete slots from `secbird slot`, save and put back individual
+  slots with `secbird button save-to-mouse --slot N` / `put-back --slot N`, and manage slots from
+  "Saved on the mouse" in the editor, with independent per-slot backups (#98, thanks Zedris).
 - Command line: `-v` / `--verbose` (or `SECBIRD_TRACE=1`) prints Protocol 2.5 requests and
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A wireless mouse that lost its button remaps in sleep gets them back even when the first
+  remapped button holds what the mouse has saved anyway. The tray read back only that one, so a
+  Naga V2 HyperSpeed whose grid-1 is `key:1` in the profile and in its on-board slot kept the
+  slot's other buttons until the profile was applied again (#45; #131, thanks EnolCook).
+- A Multi-Dongle with two connected devices (a Viper V3 Pro and a DeathStalker V2 Pro) now shows
+  both. Each device answers on its own transaction id; before, only the first answer was kept and
+  the mouse appeared as the keyboard. The mouse keeps its own product id, so its profiles are the
+  same on its own dongle. Tested on real hardware with that pair (#118, thanks Mitch4ever).
 - A keyboard on Bluetooth that reports vendor 068E (the DeathStalker V2 Pro) is listed as
   "DeathStalker V2 Pro (Bluetooth)" (#106, thanks a3k7dotmd). A Bluetooth device that connects
   while the tray is running now shows up right away, not at the next rescan.
 - A wireless device that is off or asleep no longer brings up "Some settings could not be
   applied" when a program's profile starts or ends; the failures go to the log. Picking a
   profile by hand still warns (#125, thanks Mitch4ever).
+- A wireless keyboard that went to sleep and wakes shows its own on-board colors until the window
+  in front changes. The receiver reports when a device comes back; the tray now sends the profile
+  that applies to the window in front (a game's, else the default one) again to the keyboards on
+  that receiver, several times while the keyboard is still waking, and looks for the keyboard first
+  if a scan while it slept dropped it from the list. Seen on the DeathStalker V2 Pro's Multi-Dongle
+  (#122, thanks Mitch4ever).
 - Basilisk V4 HyperSpeed: the wired mouse sets its polling rate with the high-speed command it
   answers. On the receiver it answers neither polling command, so the polling setting is gone
   there instead of failing (#105).

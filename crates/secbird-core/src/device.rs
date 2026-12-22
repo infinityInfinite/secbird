@@ -57,6 +57,9 @@ pub const TXID_CANDIDATES: [u8; 4] = [0x1F, 0x3F, 0xFF, 0x9F];
 pub struct Device {
     transport: Box<dyn Transport>,
     pub pid: u16,
+    /// The product this unit really is. Differs from `pid` when a dongle serves several
+    /// paired devices: the dongle's USB id is the keyboard's, a mouse behind it keeps its own.
+    pub model: u16,
     /// Serial number read during discovery; empty if the device reports none.
     pub serial: String,
     pub interface: i32,
@@ -255,6 +258,15 @@ impl Device {
         self.transact(command.get(), size, args)
     }
 
+    fn is_wireless(&self) -> bool {
+        self.spec.as_ref().is_some_and(|s| s.wireless)
+    }
+
+    /// Keyboards answer the DPI query with zeros; a mouse reports its sensitivity.
+    fn looks_like_mouse(&self) -> bool {
+        self.get(cmd::DPI, cmd::DPI_SIZE, &[0]).is_ok_and(|r| r.args().get(1..3).is_some_and(|x| x != [0, 0]))
+    }
+
     fn check_blackshark_protocol(&self) -> Result<()> {
         if self.pid == crate::blackshark::PID {
             return Err(Error::Unsupported("this headset uses its own HID reports".into()));
@@ -284,9 +296,9 @@ impl Device {
     /// identical mice keep separate settings.
     pub fn key(&self) -> String {
         if self.serial.is_empty() {
-            format!("{:04X}", self.pid)
+            format!("{:04X}", self.model)
         } else {
-            format!("{:04X}:{}", self.pid, self.serial)
+            format!("{:04X}:{}", self.model, self.serial)
         }
     }
 }
@@ -322,14 +334,34 @@ const DOCK_PRO_MICE: [u16; 11] =
 
 /// The one connected mouse in a paired-mice reply. `None` if there is none, or more than one.
 fn connected_mouse_pid(args: &[u8]) -> Option<u16> {
-    let count = *args.first()? as usize;
-    let entries = args.get(1..1 + count * 3)?;
-    let mut connected = entries.as_chunks::<3>().0.iter().filter_map(|e| {
-        let pid = u16::from_be_bytes([e[1], e[2]]);
-        (e[0] == 1 && pid != 0 && pid != 0xFFFF).then_some(pid)
-    });
+    let mut connected = connected_pids(args).into_iter();
     let pid = connected.next()?;
     connected.next().is_none().then_some(pid)
+}
+
+/// Product ids flagged connected in a paired-devices reply (`00:BF`): a count, then
+/// `[connected, pid_hi, pid_lo]` per entry.
+fn connected_pids(args: &[u8]) -> Vec<u16> {
+    paired_entries(args).into_iter().filter_map(|(on, pid)| on.then_some(pid)).collect()
+}
+
+/// Every product id in a paired-devices reply, connected or not.
+fn paired_pids(args: &[u8]) -> Vec<u16> {
+    paired_entries(args).into_iter().map(|(_, pid)| pid).collect()
+}
+
+fn paired_entries(args: &[u8]) -> Vec<(bool, u16)> {
+    let Some(&count) = args.first() else { return Vec::new() };
+    let Some(entries) = args.get(1..1 + count as usize * 3) else { return Vec::new() };
+    entries
+        .as_chunks::<3>()
+        .0
+        .iter()
+        .filter_map(|e| {
+            let pid = u16::from_be_bytes([e[1], e[2]]);
+            (pid != 0 && pid != 0xFFFF).then_some((e[0] == 1, pid))
+        })
+        .collect()
 }
 
 /// `exact`: only accept a reply carrying our txid. A dock forwards the docked mouse's
@@ -440,8 +472,24 @@ pub fn discover(api: &HidApi, db: &Db) -> Vec<Device> {
     for dev in &mut found {
         dev.identify_receiver(db);
     }
+    drop_empty_dongles(&mut found);
     found.extend(crate::sim::from_env());
     found
+}
+
+/// A dongle whose mouse is away answers for itself, so it would list the mouse a second
+/// time when that mouse is connected elsewhere (e.g. to a Multi-Dongle). Drop it then.
+fn drop_empty_dongles(found: &mut Vec<Device>) {
+    let elsewhere: Vec<(u16, CString)> = found.iter().map(|d| (d.model, d.path.clone())).collect();
+    found.retain(|d| {
+        if !d.is_wireless() {
+            return true;
+        }
+        let Ok(reply) = d.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return true };
+        let (paired, connected) = (paired_pids(reply.args()), connected_pids(reply.args()));
+        let empty = !paired.is_empty() && connected.is_empty();
+        !(empty && paired.iter().any(|&p| elsewhere.iter().any(|(m, path)| *m == p && *path != d.path)))
+    });
 }
 
 fn discover_hid(api: &HidApi, db: &Db) -> Vec<Device> {
@@ -473,10 +521,55 @@ fn discover_hid(api: &HidApi, db: &Db) -> Vec<Device> {
                     }
                 }
             }
+            add_paired_units(api, db, &mut units);
             Some(units)
         })
         .flatten()
         .collect()
+}
+
+/// A dongle with two connected devices answers for each on its own txid, e.g. a
+/// keyboard and a mouse sharing a Multi-Dongle. Find the other units and give each its
+/// real product, so a mouse isn't shown as the keyboard whose USB id the dongle carries.
+pub(crate) fn add_paired_units(api: &HidApi, db: &Db, units: &mut Vec<Device>) {
+    let first = &units[0];
+    if !first.is_wireless() {
+        return;
+    }
+    let Ok(reply) = first.get(cmd::WIRELESS_DEVICES, cmd::WIRELESS_DEVICES_SIZE, &[]) else { return };
+    let paired = connected_pids(reply.args());
+    let (path, pid, interface, txid) = (first.path.clone(), first.pid, first.interface, first.txid);
+    if paired.len() >= 2 {
+        for t in TXID_CANDIDATES.into_iter().filter(|&t| t != txid) {
+            let Some(dev) = open_interface(api, &path, pid, interface, &[t], db.spec(pid)) else { continue };
+            let exact = dev.transact_as(t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[]).is_ok();
+            if exact && !dev.serial.is_empty() && units.iter().all(|u| u.serial != dev.serial) {
+                units.push(dev);
+            }
+        }
+    }
+    rename_mouse_units(units, &paired, db);
+}
+
+/// With the keyboard of a Multi-Dongle asleep only the mouse answers, and it is not the
+/// dongle's product: give those units the mouse's own entry. Receivers that are a mouse's
+/// own (docks, the HyperPolling dongle) keep their entry and profile key unless two or
+/// more devices are connected.
+pub(crate) fn rename_mouse_units(units: &mut [Device], connected: &[u16], db: &Db) {
+    let Some(first) = units.first() else { return };
+    let pid = first.pid;
+    let mouse_receiver = first.spec.as_ref().is_some_and(|s| s.kind == Kind::Mouse);
+    if connected.len() < 2 && mouse_receiver {
+        return;
+    }
+    let mice: Vec<u16> =
+        connected.iter().copied().filter(|&p| p != pid && db.get(p).is_some_and(|s| s.kind == Kind::Mouse)).collect();
+    if let [mouse] = mice[..] {
+        for dev in units.iter_mut().filter(|d| d.looks_like_mouse()) {
+            dev.model = mouse;
+            dev.spec = db.spec(mouse);
+        }
+    }
 }
 
 fn probe(api: &HidApi, c: &Candidate, txids: &[u8], spec: Option<DeviceSpec>) -> Option<Device> {
@@ -530,12 +623,12 @@ impl Device {
         // The receiver stays present while the headset is off. Read its radio status
         // when requested instead of dropping the device or probing it with Protocol 2.5.
         if pid == crate::blackshark::PID {
-            return Some(Device { transport, pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None) });
+            return Some(Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None) });
         }
         if crate::headset::is_headset(pid) {
             // Headsets have no Protocol 2.5 serial; a battery read proves it answers, and
             // gives the device its key along the way.
-            let dev = Device { transport, pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None) };
+            let dev = Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None) };
             dev.headset_query(crate::headset::BATTERY).ok()?;
             return Some(dev);
         }
@@ -543,21 +636,21 @@ impl Device {
             transact(transport.as_ref(), t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[], READ_RETRIES, false, &[]).ok().map(|r| (t, r))
         })?;
         let serial = parse_serial(reply.args());
-        Some(Device { transport, pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None) })
+        Some(Device { transport, pid, model: pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None) })
     }
 }
 
 /// Razer products that are plugged in but didn't answer Protocol 2.5 (e.g. Kraken
 /// headsets), so the user sees them instead of wondering where they went.
 pub fn unanswered(api: &HidApi, found: &[Device]) -> Vec<u16> {
-    let mut pids: Vec<u16> = candidates(api).iter().map(|c| c.pid).filter(|p| !found.iter().any(|d| d.pid == *p)).collect();
+    let mut pids: Vec<u16> = candidates(api).iter().map(|c| c.pid).filter(|p| !found.iter().any(|d| d.pid == *p || d.model == *p)).collect();
     pids.dedup();
     pids
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{connected_mouse_pid, parse_serial};
+    use super::{connected_mouse_pid, connected_pids, paired_pids, parse_serial};
 
     #[test]
     fn paired_mice_reply_needs_exactly_one_connected_mouse() {
@@ -569,6 +662,17 @@ mod tests {
         ] {
             assert_eq!(connected_mouse_pid(args), None, "{args:?}");
         }
+    }
+
+    #[test]
+    fn multi_dongle_lists_every_connected_device() {
+        // Viper V3 Pro and DeathStalker V2 Pro both connected to one Multi-Dongle.
+        assert_eq!(connected_pids(&[2, 1, 0, 0xC1, 1, 2, 0x90]), vec![0x00C1, 0x0290]);
+        assert_eq!(connected_pids(&[2, 0, 0, 0xC1, 1, 2, 0x90]), vec![0x0290]);
+        assert!(connected_pids(&[]).is_empty());
+        // The Viper's own dongle with the mouse away: paired, not connected.
+        assert!(connected_pids(&[2, 0, 0, 0xC1, 0, 0xFF, 0xFF]).is_empty());
+        assert_eq!(paired_pids(&[2, 0, 0, 0xC1, 0, 0xFF, 0xFF]), vec![0x00C1]);
     }
 
     #[test]
