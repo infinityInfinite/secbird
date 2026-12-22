@@ -4,7 +4,7 @@
 //! Only GET commands are sent. Nothing on the device changes.
 
 use crate::commands as cmd;
-use crate::db::{Db, RAZER_VID};
+use crate::db::{is_razer, Db};
 use crate::device::{Device, DOCK_LED, DOCK_TXID, TXID_CANDIDATES};
 use crate::error::Error;
 use crate::proto::Command;
@@ -57,6 +57,10 @@ pub struct DeviceReport {
     pub dock: Vec<Probe>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub dock_leds: Vec<u8>,
+    /// LED ids that answered the older brightness GET (`03:83`), for devices on the older
+    /// lighting commands and for any device with no `0F:84` zones (#101). `None`: not asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub older_leds: Option<Vec<u8>>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -73,6 +77,8 @@ const PROBES: &[(&str, Command, u8, &[u8])] = &[
     ("firmware (full)", cmd::FIRMWARE_EXT.get(), cmd::FIRMWARE_EXT_SIZE, &[]),
     ("device mode", cmd::DEVICE_MODE.get(), cmd::DEVICE_MODE_SIZE, &[]),
     ("active on-board slot", cmd::ACTIVE_SLOT.get(), 1, &[]),
+    ("on-board slot count", cmd::PROFILE_COUNT.get(), cmd::PROFILE_COUNT_SIZE, &[]),
+    ("on-board slot ids", cmd::PROFILE_IDS.get(), cmd::PROFILE_IDS_SIZE, &[]),
     ("polling rate", cmd::POLLING.get(), cmd::POLLING_SIZE, &[]),
     ("polling rate (high speed)", cmd::POLLING_HS.get(), cmd::POLLING_HS_SIZE, &[]),
     ("dpi", cmd::DPI.get(), cmd::DPI_SIZE, &[cmd::NOSTORE]),
@@ -97,6 +103,24 @@ const KEY_PROBES: &[(&str, Command, u8, &[u8])] = &[
     ("key A (live slot)", cmd::KEY.get(), cmd::KEY_SIZE, &[0, 31, 0]),
     ("key A (slot 1)", cmd::KEY.get(), cmd::KEY_SIZE, &[1, 31, 0]),
     ("key A HyperShift (slot 1)", cmd::KEY.get(), cmd::KEY_SIZE, &[1, 31, 1]),
+    // Synapse's on-board keymap form, from the Tartarus V2 Pro (#76, Jmatt110): "Get OBM
+    // Keymap" (02:B7), and key reads of profile 1 at size 0A. Keypads and older boards that
+    // refuse the size-50 reads above may answer these (#49, #58, #60, #77).
+    ("on-board keymap", Command::new(0x02, 0xB7), 0x01, &[]),
+    ("key A (keymap form)", cmd::KEY.get(), 0x0A, &[1, 31, 0]),
+    ("key 01 (keymap form)", cmd::KEY.get(), 0x0A, &[1, 0x01, 0]),
+];
+
+/// Scroll wheel reads for mice, live store 0 as the editor reads them, plus slot 1: the
+/// Basilisk V4 HyperSpeed (#105) and Naga V2 Pro (#108) show no wheel settings, and the raw
+/// replies say whether the command is refused or answered in a shape we don't expect.
+const SCROLL_PROBES: &[(&str, Command, u8, &[u8])] = &[
+    ("scroll mode", cmd::SCROLL_MODE.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("scroll mode (slot 1)", cmd::SCROLL_MODE.get(), cmd::SCROLL_SIZE, &[1]),
+    ("scroll mode (older)", cmd::SCROLL_MODE_OLD.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("scroll acceleration", cmd::SCROLL_ACCELERATION.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("smart-reel", cmd::SMART_REEL.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
+    ("wheel modes on", cmd::SCROLL_MODES_ENABLED.get(), cmd::SCROLL_SIZE, &[cmd::NOSTORE]),
 ];
 
 /// Laptop fan and power reads (Synapse's thermal module, class 0D, and power class 07), for
@@ -117,6 +141,9 @@ const LAPTOP_PROBES: &[(&str, Command, u8, &[u8])] = &[
     ("sku", Command::new(0x0D, 0x8F), 0x01, &[]),
     ("cpu boost / power mode", Command::new(0x07, 0x8F), 0x01, &[]),
     ("charge limiter", Command::new(0x07, 0x92), 0x01, &[]),
+    ("cpu boost", Command::new(0x0D, 0x87), 0x03, &[0, 1]),
+    ("gpu boost", Command::new(0x0D, 0x87), 0x03, &[0, 2]),
+    ("temperatures", Command::new(0x0D, 0x85), 0x03, &[0]),
     ("adapter wattage", Command::new(0x07, 0x8C), 0x02, &[]),
     // Profile 1, as Synapse asks; profile 0 answers all zeros (#20).
     ("smart dimming", Command::new(0x07, 0x93), 0x03, &[1]),
@@ -151,27 +178,31 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
     let mut interfaces = Vec::new();
     let mut devices = Vec::new();
 
-    let mut infos: Vec<_> = api.device_list().filter(|d| d.vendor_id() == RAZER_VID).collect();
+    let mut infos: Vec<_> = api.device_list().filter(|d| is_razer(d.vendor_id(), d.product_id())).collect();
     infos.sort_by_key(|d| (d.product_id(), d.interface_number(), d.usage_page(), d.usage()));
     infos.dedup_by(|a, b| a.path() == b.path());
 
     for info in infos {
         let pid = info.product_id();
         let features = crate::transport::feature_reports(api, info.path());
-        let dev = crate::device::open_interface(api, info.path(), pid, info.interface_number(), &TXID_CANDIDATES, db.spec(pid));
+        let dev = crate::device::matches_control_collection(info)
+            .then(|| crate::device::open_interface(api, info.path(), pid, info.interface_number(), &TXID_CANDIDATES, db.spec(pid)))
+            .flatten();
         interfaces.push(Interface {
             pid: format!("{pid:04X}"),
             interface: info.interface_number(),
             usage_page: format!("{:04X}", info.usage_page()),
             usage: format!("{:04X}", info.usage()),
-            txid: dev.as_ref().map(|d| format!("{:02X}", d.txid)),
-            report_id: dev.as_ref().map(|d| d.report_id()),
+            txid: dev.as_ref().filter(|d| d.pid != crate::blackshark::PID).map(|d| format!("{:02X}", d.txid)),
+            report_id: dev.as_ref().map(|d| if d.pid == crate::blackshark::PID { 0xFF } else { d.report_id() }),
             features,
         });
         // One full probe per product, from the first interface that answers.
         if let Some(dev) = dev {
             if !devices.iter().any(|d: &DeviceReport| d.pid == format!("{pid:04X}")) {
-                devices.push(probe(&dev, false));
+                let mut units = vec![dev];
+                crate::device::add_paired_units(api, db, &mut units);
+                devices.extend(units.iter().map(|u| probe(u, false)));
             }
         }
     }
@@ -187,7 +218,76 @@ pub fn build(api: &HidApi, db: &Db) -> Report {
 
 /// Send every read-only probe to one device.
 pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
+    if dev.pid == crate::blackshark::PID {
+        let (status, reply) = match dev.blackshark_status() {
+            Ok(status) if status.connected => {
+                let mut reply = status.battery.map(|percent| format!("{percent}% battery")).unwrap_or_default();
+                if let Some(charge) = status.charge {
+                    if !reply.is_empty() {
+                        reply.push_str(", ");
+                    }
+                    reply.push_str(charge.as_str());
+                }
+                if reply.is_empty() {
+                    reply.push_str("battery unavailable");
+                }
+                ("connected".to_string(), reply)
+            }
+            Ok(_) => ("disconnected".to_string(), String::new()),
+            Err(error) => (error.to_string(), String::new()),
+        };
+        return DeviceReport {
+            pid: format!("{:04X}", dev.pid),
+            name: dev.name(),
+            in_database: dev.spec.is_some(),
+            simulated,
+            interface: dev.interface,
+            txid: String::new(),
+            serial: String::new(),
+            probes: vec![Probe { name: "headset status", command: "Feature FF GET".into(), status, reply }],
+            leds: Vec::new(),
+            report_id: 0xFF,
+            dock: Vec::new(),
+            dock_leds: Vec::new(),
+            older_leds: None,
+        };
+    }
+    if crate::headset::is_headset(dev.pid) {
+        let mut probes: Vec<Probe> = [("battery", crate::headset::BATTERY), ("charging", crate::headset::CHARGING)]
+            .into_iter()
+            .map(|(name, command)| {
+                let (status, reply) = match dev.headset_query(command) {
+                    Ok(value) => ("ok".to_string(), format!("{value:02X}")),
+                    Err(e) => (e.to_string(), String::new()),
+                };
+                Probe { name, command: format!("HID64:{command:02X} GET"), status, reply }
+            })
+            .collect();
+        for &(key, label, command) in crate::headset::SETTINGS {
+            let (status, reply) = match dev.audio_read(key) {
+                Ok(values) => ("ok".to_string(), values.iter().map(i16::to_string).collect::<Vec<_>>().join(" ")),
+                Err(e) => (e.to_string(), String::new()),
+            };
+            probes.push(Probe { name: label, command: format!("HID64:{command:02X} GET"), status, reply });
+        }
+        return DeviceReport {
+            pid: format!("{:04X}", dev.pid),
+            name: dev.name(),
+            in_database: dev.spec.is_some(),
+            simulated,
+            interface: dev.interface,
+            txid: String::new(),
+            serial: String::new(),
+            probes,
+            leds: Vec::new(),
+            report_id: 0,
+            dock: Vec::new(),
+            dock_leds: Vec::new(),
+            older_leds: None,
+        };
+    }
     let laptop = dev.spec.as_ref().is_none_or(|s| s.kind == crate::Kind::Laptop);
+    let mouse = dev.spec.as_ref().is_some_and(|s| s.kind == crate::Kind::Mouse);
     let keyboard = laptop || dev.spec.as_ref().is_some_and(|s| matches!(s.kind, crate::Kind::Keyboard | crate::Kind::Keypad));
     let run = |txid: u8, &(name, command, size, args): &(&'static str, Command, u8, &[u8])| {
         let sent = if txid == dev.txid { dev.transact(command, size, args) } else { dev.transact_as(txid, command, size, args) };
@@ -202,6 +302,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
     let probes = PROBES
         .iter()
         .chain(KEY_PROBES.iter().filter(|_| keyboard))
+        .chain(SCROLL_PROBES.iter().filter(|_| mouse))
         .chain(LAPTOP_PROBES.iter().filter(|_| laptop))
         .map(|p| run(dev.txid, p))
         .collect();
@@ -215,6 +316,10 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
             .collect()
     };
     let leds = leds_at(dev.txid);
+    let older = dev.spec.as_ref().is_some_and(|s| matches!(s.lighting, crate::db::Lighting::Standard | crate::db::Lighting::MouseExtended));
+    let older_leds = (older || leds.is_empty()).then(|| {
+        LED_IDS.filter(|&led| dev.transact(cmd::LED_BRIGHTNESS.get(), 3, &[cmd::VARSTORE, led, 0]).is_ok()).collect()
+    });
     let dock_txid = dev.is_mouse_dock() && dev.txid != DOCK_TXID;
     let dock = if dock_txid { DOCK_PROBES.iter().map(|p| run(DOCK_TXID, p)).collect() } else { Vec::new() };
     let dock_leds = if dock_txid { leds_at(DOCK_TXID) } else { Vec::new() };
@@ -236,6 +341,7 @@ pub fn probe(dev: &Device, simulated: bool) -> DeviceReport {
         leds,
         dock,
         dock_leds,
+        older_leds,
     }
 }
 
@@ -272,7 +378,12 @@ impl std::fmt::Display for Report {
                 Some(id) if id != 0 => format!(", report id {id}"),
                 _ => String::new(),
             };
-            let answers = i.txid.as_ref().map(|t| format!("  <- answers Protocol 2.5 (txid {t}{id})")).unwrap_or_default();
+            let headset = crate::headset::is_headset(u16::from_str_radix(&i.pid, 16).unwrap_or(0));
+            let answers = i
+                .txid
+                .as_ref()
+                .map(|t| if headset { "  <- answers its own HID audio reports".to_string() } else { format!("  <- answers Protocol 2.5 (txid {t}{id})") })
+                .unwrap_or_default();
             // Feature reports matter for Bluetooth, whose descriptor numbers them (#10).
             let features = match i.features.as_slice() {
                 [] => String::new(),
@@ -291,14 +402,25 @@ impl std::fmt::Display for Report {
                 (false, false) => "NOT in database",
             };
             writeln!(f, "\nDevice {} {} ({known})", d.pid, d.name)?;
-            let id = if d.report_id != 0 { format!(", report id {}", d.report_id) } else { String::new() };
-            writeln!(f, "  interface {}, txid {}{id}, serial {}", d.interface, d.txid, d.serial)?;
+            if d.pid == "0528" {
+                writeln!(f, "  interface {}, feature report FF (wireless receiver)", d.interface)?;
+            } else if d.txid.is_empty() {
+                writeln!(f, "  interface {}, no serial (it answers its own HID audio reports)", d.interface)?;
+            } else {
+                let id = if d.report_id != 0 { format!(", report id {}", d.report_id) } else { String::new() };
+                writeln!(f, "  interface {}, txid {}{id}, serial {}", d.interface, d.txid, d.serial)?;
+            }
             for p in &d.probes {
                 writeln!(f, "  {:<26} {}  {:<12} {}", p.name, p.command, p.status, p.reply)?;
             }
             let leds: Vec<String> = d.leds.iter().map(|l| l.to_string()).collect();
             let leds = if leds.is_empty() { "none".to_string() } else { leds.join(", ") };
             writeln!(f, "  {:<26} 0F:84  {leds}", "lighting zones (LED ids)")?;
+            if let Some(older) = &d.older_leds {
+                let leds: Vec<String> = older.iter().map(|l| l.to_string()).collect();
+                let leds = if leds.is_empty() { "none".to_string() } else { leds.join(", ") };
+                writeln!(f, "  {:<26} 03:83  {leds}", "older lighting (LED ids)")?;
+            }
             if !d.dock.is_empty() {
                 writeln!(f, "  The dock itself (txid {DOCK_TXID:02X}):")?;
                 for p in &d.dock {
@@ -319,7 +441,7 @@ impl std::fmt::Display for Report {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::sim::{Sim, KEYBOARD_PID, MOUSE_PID, WIRELESS_MOUSE_PID};
+    use crate::sim::{Sim, KEYBOARD_PID, MOUSE_PID, OLD_KEYBOARD_PID, WIRELESS_MOUSE_PID};
 
     fn report_for(sim: &Sim, pid: u16) -> DeviceReport {
         probe(&sim.open(pid, Sim::spec_for(pid)).unwrap(), true)
@@ -346,6 +468,10 @@ mod tests {
         assert_eq!(w.txid, "3F");
         let k = report_for(&Sim::keyboard(), KEYBOARD_PID);
         assert_eq!(k.leds, [5]);
+        assert_eq!(k.older_leds, None);
+        // A keyboard on the older lighting commands is asked them too (#101).
+        let old = report_for(&Sim::old_keyboard(), OLD_KEYBOARD_PID);
+        assert_eq!(old.older_leds.as_deref(), Some(&[4, 5][..]));
         assert_eq!(status(&k, "dpi"), "NotSupported");
     }
 

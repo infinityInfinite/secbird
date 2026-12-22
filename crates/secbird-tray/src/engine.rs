@@ -1,6 +1,8 @@
 //! Device and profile handling for the tray, kept free of Win32 code.
 
 use secbird_core::{config_dir, discover, hidapi::HidApi, Db, Device, Dimming, Result, Store};
+use crate::studio::Studio;
+use std::cell::{RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -26,6 +28,11 @@ pub struct Engine {
     relight: HashMap<String, Instant>,
     /// Devices that didn't answer [`Engine::lights_away`], and until when to keep trying.
     dim: HashMap<String, Instant>,
+    /// Layered lighting streamed while the tray runs. In a cell because applying a profile
+    /// (`&self`) has to tell it to start its stream over.
+    studio: RefCell<Studio>,
+    /// Grows each time a rescan finds other devices than the one before it.
+    list_seq: u64,
 }
 
 const FINDER_PAUSE: Duration = Duration::from_secs(10 * 60);
@@ -39,8 +46,8 @@ pub const DIM_FOR: Duration = Duration::from_secs(30);
 pub struct Battery {
     pub key: String,
     pub name: String,
-    pub percent: u8,
-    pub charging: bool,
+    pub percent: Option<u8>,
+    pub charge: Option<secbird_core::blackshark::ChargeState>,
 }
 
 /// A connected Razer product that can't be controlled (yet), shown so it isn't silently missing.
@@ -52,6 +59,8 @@ pub struct Unsupported {
     pub pid: u16,
     pub name: String,
     pub reason: &'static str,
+    /// What the database says it is: the kind of input that shows it woke up.
+    pub kind: Option<secbird_core::Kind>,
 }
 
 /// What a retry of [`Engine::lights_away`] or [`Engine::lights_back`] did, by device key.
@@ -67,6 +76,18 @@ pub struct ApplyReport {
     pub device: String,
     pub profile: String,
     pub failures: Vec<String>,
+    /// A wireless device that answered nothing at all: off or asleep, not broken.
+    pub asleep: bool,
+}
+
+/// Whether these failures are those of a wireless device that is off or asleep: it answers
+/// nothing, so every one of them is a timeout.
+fn asleep(wireless: bool, timeouts: &[bool]) -> bool {
+    wireless && !timeouts.is_empty() && timeouts.iter().all(|&t| t)
+}
+
+fn is_timeout(e: &secbird_core::Error) -> bool {
+    matches!(e, secbird_core::Error::Device { status: secbird_core::proto::Status::Timeout, .. } | secbird_core::Error::NoReply(_))
 }
 
 impl Engine {
@@ -92,6 +113,8 @@ impl Engine {
             away: None,
             relight: HashMap::new(),
             dim: HashMap::new(),
+            studio: RefCell::new(Studio::default()),
+            list_seq: 0,
         })
     }
 
@@ -103,7 +126,8 @@ impl Engine {
     /// with its buttons), as (device key, path). On the Basilisk V3 that is interface 1,
     /// collection 5 (usage 0001:0000, 16-byte reports); its sibling with the same usage
     /// stays silent, so listening to both costs nothing.
-    pub fn event_paths(&self) -> Vec<(String, std::ffi::CString)> {
+    /// The event collections to listen on: the device's key, its USB product id and the path.
+    pub fn event_paths(&self) -> Vec<(String, u16, std::ffi::CString)> {
         self.devices
             .iter()
             .flat_map(|dev| {
@@ -115,7 +139,7 @@ impl Engine {
                             && i.usage_page() == 0x0001
                             && i.usage() == 0x0000
                     })
-                    .map(move |i| (dev.key(), i.path().to_owned()))
+                    .map(move |i| (dev.key(), dev.pid, i.path().to_owned()))
             })
             .collect()
     }
@@ -157,15 +181,25 @@ impl Engine {
         }
         let before = std::mem::replace(&mut self.foreground, exe);
         let Ok(mut store) = Self::store() else { return Vec::new() };
+        let now = self.foreground.as_deref();
+        let mut left = false;
         let changed: Vec<String> = self
             .devices
             .iter()
             .filter(|d| {
                 let p = store.for_device(d);
-                p.effective(before.as_deref()) != p.effective(self.foreground.as_deref())
+                let was = p.effective(before.as_deref()).to_string();
+                // A game's profile picked by hand goes back once that game leaves the front (#99).
+                if before.is_some() && p.leave_tied(now) {
+                    left = true;
+                }
+                was != p.effective(now)
             })
             .map(|d| d.key())
             .collect();
+        if left && store.save().is_err() {
+            secbird_core::log::append("profiles.json: could not save the profile to go back to");
+        }
         self.apply(&changed)
     }
 
@@ -196,8 +230,17 @@ impl Engine {
         self.devices
             .iter()
             .filter_map(|d| {
-                let percent = d.battery().ok().flatten()?;
-                Some(Battery { key: d.key(), name: d.name(), percent, charging: d.charging().unwrap_or(false) })
+                use secbird_core::blackshark::ChargeState;
+                let (percent, charge) = if d.pid == secbird_core::blackshark::PID {
+                    let status = d.blackshark_status().ok()?;
+                    (status.battery, status.charge)
+                } else {
+                    let percent = d.battery().ok().flatten()?;
+                    let charge = if d.charging().unwrap_or(false) { ChargeState::Charging } else { ChargeState::Discharging };
+                    (Some(percent), Some(charge))
+                };
+                (percent.is_some() || matches!(charge, Some(ChargeState::Charging | ChargeState::Full)))
+                    .then(|| Battery { key: d.key(), name: d.name(), percent, charge })
             })
             .collect()
     }
@@ -230,7 +273,8 @@ impl Engine {
                     !s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad)
                 })
         });
-        for dev in wired_boards {
+        let studio = self.studio.borrow();
+        for dev in wired_boards.filter(|d| !studio.is_streaming(&d.key())) {
             let p = store.for_device(dev);
             let name = p.effective(self.foreground()).to_string();
             p.refresh_frame(&name, dev);
@@ -367,6 +411,52 @@ impl Engine {
         failed
     }
 
+    /// Devices that keep power while the PC sleeps or is off, and so stay lit: a wireless
+    /// keyboard charging on its cable while it is on its receiver. Seen as two devices with
+    /// one serial (on the cable and on the receiver), or as a wireless one that is charging
+    /// (`charging`, keys from the last battery check: nothing is asked of the devices here).
+    /// On a cable alone, or on the receiver alone, they go dark by themselves.
+    pub fn powered_in_sleep(&self, charging: &[String]) -> Vec<String> {
+        let wireless = |d: &Device| d.spec.as_ref().is_some_and(|s| s.wireless);
+        self.devices
+            .iter()
+            .filter(|d| {
+                let twin = !d.serial.is_empty()
+                    && self.devices.iter().any(|o| o.serial == d.serial && wireless(o) != wireless(d));
+                twin || (wireless(d) && charging.contains(&d.key()))
+            })
+            .map(|d| d.key())
+            .collect()
+    }
+
+    /// The lights of these devices down in `steps` (percent of the saved level), `pause`
+    /// apart, then off; not saved, so they come back with [`Engine::lights_back`]. The
+    /// saved level is read once. Returns the keys of the devices that missed the last step.
+    pub fn power_down(&mut self, keys: &[String], steps: &[u8], pause: Duration) -> Vec<String> {
+        let Ok(mut store) = Self::store() else { return Vec::new() };
+        let zones: Vec<(&Device, u8, u8)> = self
+            .devices
+            .iter()
+            .filter(|d| keys.contains(&d.key()) && !store.for_device(d).lighting_off)
+            .flat_map(|d| d.spec.iter().flat_map(|s| s.leds.iter().map(|l| l.id)).map(move |led| (d, led)))
+            .filter_map(|(d, led)| d.brightness(led).ok().map(|saved| (d, led, saved)))
+            .collect();
+        if zones.is_empty() {
+            return Vec::new();
+        }
+        for &percent in steps {
+            for &(d, led, saved) in &zones {
+                let _ = d.set_brightness_live(led, (saved as u32 * percent as u32 / 100) as u8);
+            }
+            std::thread::sleep(pause);
+        }
+        let mut missed: Vec<String> =
+            zones.iter().filter(|(d, led, _)| d.set_brightness_live(*led, 0).is_err()).map(|(d, _, _)| d.key()).collect();
+        missed.dedup();
+        self.away.get_or_insert(0);
+        missed
+    }
+
     /// The editor's light finder shows one light at a time; don't paint over it. A finder
     /// left open (a closed browser never says) stops pausing after a while.
     pub fn pause_frames(&mut self, pause: bool) {
@@ -376,6 +466,7 @@ impl Engine {
     /// Re-enumerate devices. Returns the keys of devices that were not present before.
     pub fn rescan(&mut self) -> Vec<String> {
         let before: HashSet<String> = self.devices.iter().map(|d| d.key()).collect();
+        let listed_before = self.listed();
         self.devices.clear(); // close stale handles before reopening
         let _ = self.api.refresh_devices();
         let db = Db::load(Some(&config_dir().join("devices.json")))
@@ -384,25 +475,51 @@ impl Engine {
         self.devices = discover(&self.api, &db);
         self.unsupported = secbird_core::device::unanswered(&self.api, &self.devices)
             .into_iter()
-            .map(|pid| match db.get(pid) {
-                Some(spec) if spec.lighting == secbird_core::Lighting::Kraken => {
-                    Unsupported { pid, name: spec.name.clone(), reason: "Headset protocol not supported yet" }
-                }
-                Some(spec) if spec.wireless => Unsupported { pid, name: spec.name.clone(), reason: ASLEEP },
-                Some(spec) => Unsupported { pid, name: spec.name.clone(), reason: "Not answering. Is Synapse running?" },
-                None => match db.bluetooth_name(pid) {
-                    Some(name) => Unsupported { pid, name, reason: BLUETOOTH },
-                    None => Unsupported { pid, name: format!("Razer device {pid:04X}"), reason: "Unknown model. Run secbird report" },
-                },
+            .map(|pid| {
+                let spec = db.get(pid);
+                let (name, reason) = match spec {
+                    Some(spec) if secbird_core::headset::is_headset(pid) => {
+                        (spec.name.clone(), "Not answering. Is it switched on? Is Synapse running?")
+                    }
+                    Some(spec) if spec.lighting == secbird_core::Lighting::Kraken => (spec.name.clone(), "Headset protocol not supported yet"),
+                    Some(spec) if spec.wireless => (spec.name.clone(), ASLEEP),
+                    Some(spec) => (spec.name.clone(), "Not answering. Is Synapse running?"),
+                    None => match db.bluetooth_name(pid) {
+                        Some(name) => (name, BLUETOOTH),
+                        None => (format!("Razer device {pid:04X}"), "Unknown model. Run secbird report"),
+                    },
+                };
+                Unsupported { pid, name, reason, kind: spec.map(|s| s.kind) }
             })
             .collect();
         self.synapse = secbird_core::debloat::synapse_running();
+        if self.listed() != listed_before {
+            self.list_seq += 1;
+        }
         self.devices.iter().map(|d| d.key()).filter(|k| !before.contains(k)).collect()
     }
 
-    /// A known wireless device is plugged in (its receiver is) but not answering yet.
+    /// Everything the editor lists, by name: the devices that answer, then the ones that
+    /// don't. A receiver keeps its key when it learns which mouse it carries, but not its name.
+    fn listed(&self) -> Vec<String> {
+        let answering = self.devices.iter().map(|d| format!("+{} {}", d.key(), d.name()));
+        let silent = self.unsupported.iter().map(|u| format!("-{:04X} {} {}", u.pid, u.name, u.reason));
+        answering.chain(silent).collect()
+    }
+
+    /// A counter that grows when a rescan changes that list, so an open editor shows a
+    /// device the tray found by itself (one that was asleep) without a click on Rescan.
+    pub fn list_seq(&self) -> u64 {
+        self.list_seq
+    }
+
+    /// Known wireless devices that are plugged in (their receiver is) but not answering yet.
+    pub fn sleeping(&self) -> impl Iterator<Item = &Unsupported> {
+        self.unsupported.iter().filter(|u| u.reason == ASLEEP)
+    }
+
     pub fn has_sleeping(&self) -> bool {
-        self.unsupported.iter().any(|u| u.reason == ASLEEP)
+        self.sleeping().next().is_some()
     }
 
     /// Read profiles fresh from disk, so changes made with the CLI are picked up.
@@ -429,6 +546,7 @@ impl Engine {
     /// Apply the current profile of each listed device (by [`Device::key`]): the one tied
     /// to the program in front, else the active one.
     pub fn apply(&self, keys: &[String]) -> Vec<ApplyReport> {
+        self.studio.borrow_mut().restart(keys);
         let mut store = Self::store();
         self.devices
             .iter()
@@ -440,20 +558,50 @@ impl Engine {
                     // this copy of the store is never saved.
                     p.lighting_off |= self.away.is_some();
                     let name = p.effective(self.foreground()).to_string();
-                    let failures = p
+                    let errors: Vec<(String, bool)> = p
                         .apply(&name, dev)
                         .into_iter()
-                        .filter_map(|a| a.result.err().map(|e| format!("{}: {e}", a.setting)))
+                        .filter_map(|a| a.result.err().map(|e| (format!("{}: {e}", a.setting), is_timeout(&e))))
                         .collect();
-                    ApplyReport { device: dev.name(), profile: name, failures }
+                    let asleep = asleep(dev.spec.as_ref().is_some_and(|s| s.wireless), &errors.iter().map(|e| e.1).collect::<Vec<_>>());
+                    ApplyReport { device: dev.name(), profile: name, failures: errors.into_iter().map(|e| e.0).collect(), asleep }
                 }
                 Err(e) => ApplyReport {
                     device: dev.name(),
                     profile: String::new(),
                     failures: vec![format!("profiles.json: {e}")],
+                    asleep: false,
                 },
             })
             .collect()
+    }
+
+    /// A wireless keyboard's receiver, by the device database: worth looking for a keyboard
+    /// that is missing from the list when it reports a device back.
+    pub fn keyboard_receiver(&self, pid: u16) -> bool {
+        let db = Db::load(Some(&config_dir().join("devices.json"))).or_else(|_| Db::builtin()).unwrap_or_default();
+        db.get(pid).is_some_and(|s| s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad))
+    }
+
+    /// The wireless keyboards reached through the receiver with this product id: the ones to
+    /// send their profile again when it reports a device back from sleep.
+    pub fn wireless_keyboards_on(&self, pid: u16) -> Vec<String> {
+        self.devices
+            .iter()
+            .filter(|d| d.pid == pid && d.spec.as_ref().is_some_and(|s| s.wireless && matches!(s.kind, secbird_core::Kind::Keyboard | secbird_core::Kind::Keypad)))
+            .map(|d| d.key())
+            .collect()
+    }
+
+    /// [`Engine::apply`] for devices that woke and came back with their own colors: while
+    /// away, the lights are sent anyway and dimmed again, as they were before the sleep.
+    pub fn apply_woken(&mut self, keys: &[String]) -> Vec<ApplyReport> {
+        let away = self.away.take();
+        let reports = self.apply(keys);
+        if let Some(percent) = away {
+            self.lights_away(percent);
+        }
+        reports
     }
 
     /// Wireless mice that dropped their button remaps while asleep (#45) get them back.
@@ -471,12 +619,14 @@ impl Engine {
                 if !p.buttons_lost(&name, dev) {
                     return None;
                 }
-                let failures = p
+                let errors: Vec<(String, bool)> = p
                     .apply_buttons(&name, dev)
                     .into_iter()
-                    .filter_map(|a| a.result.err().map(|e| format!("{}: {e}", a.setting)))
+                    .filter_map(|a| a.result.err().map(|e| (format!("{}: {e}", a.setting), is_timeout(&e))))
                     .collect();
-                Some((dev.key(), ApplyReport { device: self.label(dev), profile: name, failures }))
+                let asleep = asleep(dev.spec.as_ref().is_some_and(|s| s.wireless), &errors.iter().map(|e| e.1).collect::<Vec<_>>());
+                let failures = errors.into_iter().map(|e| e.0).collect();
+                Some((dev.key(), ApplyReport { device: self.label(dev), profile: name, failures, asleep }))
             })
             .collect()
     }
@@ -511,9 +661,49 @@ impl Engine {
         Ok(self.apply(&[key.to_string()]))
     }
 
+    pub fn studio(&self) -> RefMut<'_, Studio> {
+        self.studio.borrow_mut()
+    }
+
+    /// One frame of layered lighting for every device that has some ([`Studio::tick`]).
+    /// Devices whose scene just ended get their profile again, so they show their own
+    /// lighting; returned for the failure notes.
+    pub fn studio_tick(&self) -> Vec<ApplyReport> {
+        let paused = self.frames_paused_until.is_some_and(|t| Instant::now() < t);
+        let path = config_dir().join("profiles.json");
+        let ended = {
+            let mut studio = self.studio.borrow_mut();
+            studio.tick(&self.devices, self.foreground(), &path, self.away.is_some(), paused);
+            for key in std::mem::take(&mut studio.gave_up) {
+                secbird_core::log::append(&format!("lighting: {} stopped taking frames, trying again every 5 s", self.names(&[key])));
+            }
+            std::mem::take(&mut studio.ended)
+        };
+        self.lights_after_stream(&ended)
+    }
+
+    /// Devices that stopped streaming: their saved effect shown again, then the profile on
+    /// top, so none stays on the last frame.
+    fn lights_after_stream(&self, keys: &[String]) -> Vec<ApplyReport> {
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        for dev in self.devices.iter().filter(|d| keys.contains(&d.key())) {
+            dev.show_saved_lighting();
+        }
+        self.apply(keys)
+    }
+
+    /// Exit: every device that streams gets its own lighting back, so none freezes on the
+    /// last frame.
+    pub fn studio_stop(&self) {
+        let keys = self.studio.borrow_mut().stop_all();
+        self.lights_after_stream(&keys);
+    }
+
     /// Menu/tooltip label: the name, plus a serial tail when several units share it.
     pub fn label(&self, dev: &Device) -> String {
-        let twins = self.devices.iter().filter(|d| d.pid == dev.pid).count();
+        let twins = self.devices.iter().filter(|d| d.model == dev.model).count();
         match dev.serial.len() {
             n if twins > 1 && n > 0 => format!("{} ({})", dev.name(), &dev.serial[n.saturating_sub(4)..]),
             _ => dev.name(),
@@ -539,9 +729,17 @@ fn expire(until: &mut HashMap<String, Instant>, now: Instant) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::expire;
+    use super::{asleep, expire};
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
+
+    #[test]
+    fn only_a_wireless_device_that_answers_nothing_counts_as_asleep() {
+        assert!(asleep(true, &[true, true, true]));
+        assert!(!asleep(true, &[true, false]), "one refusal that is not a timeout is a real failure");
+        assert!(!asleep(false, &[true, true]), "a wired device that times out is not asleep");
+        assert!(!asleep(true, &[]));
+    }
 
     #[test]
     fn retries_run_out_one_device_at_a_time() {

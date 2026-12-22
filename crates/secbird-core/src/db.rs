@@ -9,6 +9,10 @@ use std::collections::HashMap;
 use std::path::Path;
 
 pub const RAZER_VID: u16 = 0x1532;
+/// The vendor id a Razer keyboard reports over Bluetooth in place of 1532: the DeathStalker
+/// V2 Pro shows as 068E:0291 (#10). In the USB list the id is CH Products', so it counts only
+/// together with a product id from [`BLUETOOTH`] (see [`is_razer`]).
+pub const BLUETOOTH_VID: u16 = 0x068E;
 
 const BUILTIN: &str = include_str!("../devices.json");
 
@@ -131,6 +135,12 @@ const BLUETOOTH: &[(u16, u16)] = &[
     (0xB006, 0xB005), (0xB00C, 0xB00A),
 ];
 
+/// Whether a HID interface with these ids belongs to a Razer product: Razer's own vendor id,
+/// or [`BLUETOOTH_VID`] with one of the Bluetooth product ids.
+pub fn is_razer(vid: u16, pid: u16) -> bool {
+    vid == RAZER_VID || (vid == BLUETOOTH_VID && BLUETOOTH.iter().any(|b| b.0 == pid))
+}
+
 #[derive(Debug, Default)]
 pub struct Db {
     specs: HashMap<u16, DeviceSpec>,
@@ -252,6 +262,20 @@ mod tests {
     }
 
     #[test]
+    fn a_keyboard_on_bluetooth_counts_as_razer_under_its_other_vendor_id() {
+        let db = Db::builtin().unwrap();
+        assert!(is_razer(RAZER_VID, 0x0290));
+        // The DeathStalker V2 Pro over Bluetooth is 068E:0291, and gets its product's name.
+        assert!(is_razer(BLUETOOTH_VID, 0x0291));
+        assert_eq!(db.bluetooth_name(0x0291).as_deref(), Some("DeathStalker V2 Pro (Bluetooth)"));
+        // 068E alone is not Razer's: a CH Products joystick (068E:00F3) stays out, and so
+        // does a Razer product id that is not a Bluetooth one (0290 is the receiver's).
+        assert!(!is_razer(BLUETOOTH_VID, 0x00F3));
+        assert!(!is_razer(BLUETOOTH_VID, 0x0290));
+        assert!(!is_razer(0x046D, 0x0291));
+    }
+
+    #[test]
     fn builtin_parses_and_has_basilisk_v3() {
         let db = Db::builtin().unwrap();
         let spec = db.get(0x0099).expect("Basilisk V3 entry");
@@ -269,6 +293,18 @@ mod tests {
             assert_eq!(spec.leds[0].id, 10);
             assert_eq!(spec.unsupported_effects, ["reactive", "starlight"]);
         }
+    }
+
+    #[test]
+    fn naga_v3_pro_wireless_matches_report() {
+        let db = Db::builtin().unwrap();
+        let spec = db.get(0x00E8).expect("Naga V3 Pro (Wireless)");
+        assert_eq!(spec.interface, Some(3));
+        assert_eq!(spec.txid, Some(0x1F));
+        assert_eq!(spec.polling, Some(Polling::Standard));
+        assert!(spec.wireless);
+        let led_ids: Vec<u8> = spec.leds.iter().map(|l| l.id).collect();
+        assert_eq!(led_ids, [4, 1, 5]);
     }
 
     #[test]

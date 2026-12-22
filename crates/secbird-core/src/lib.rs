@@ -10,6 +10,7 @@
 //! ```
 
 pub mod actions;
+pub mod blackshark;
 pub mod buttons;
 pub mod commands;
 #[cfg(windows)]
@@ -21,13 +22,18 @@ pub mod error;
 pub mod firmware;
 pub mod hid_descriptor;
 pub mod features;
+pub mod headset;
+pub mod laptop;
 pub mod log;
 pub mod macros;
 pub mod net;
+pub mod onboard;
 pub mod profile;
 pub mod proto;
 pub mod report;
+pub mod scroll;
 pub mod sim;
+pub mod studio;
 pub mod transport;
 pub mod update;
 
@@ -36,6 +42,7 @@ pub use device::{discover, Device};
 pub use error::{Error, Result};
 pub use features::{Dimming, DpiStages, GameMode, Rgb, SleepTimer};
 pub use profile::{Profile, Store, Zone};
+pub use scroll::{Assist, ScrollMode, ScrollSettings, ScrollWheel};
 pub use transport::Transport;
 
 /// `%APPDATA%\Secretarybird`: profiles.json and the user's devices.json.
