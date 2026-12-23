@@ -703,6 +703,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
             0
         }
         WM_DESTROY => {
+            crate::softkeys::stop();
             with_app(|app| remove_icon(app.hwnd));
             PostQuitMessage(0);
             0

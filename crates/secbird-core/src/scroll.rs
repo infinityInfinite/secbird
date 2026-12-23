@@ -174,14 +174,22 @@ impl Device {
     /// Live (store 0) first; the active saved slot too, best effort, so the setting stays
     /// after the mouse rebuilds the live values at power-on (as for auto sleep, #37).
     fn scroll_set(&self, command: Command, value: u8) -> Result<()> {
+        if self.scroll_blocked() {
+            return Err(Error::Unsupported(format!("{}: scroll wheel settings are turned off for this mouse (#126)", self.name())));
+        }
         self.transact_echo(command, cmd::SCROLL_SIZE, &[cmd::NOSTORE, value], 2)?;
         let _ = self.transact_echo(command, cmd::SCROLL_SIZE, &[self.saved_slot(), value], 2);
         Ok(())
     }
 
+    /// Whether the device list says to leave this mouse's wheel settings alone (#126).
+    pub fn scroll_blocked(&self) -> bool {
+        self.spec.as_ref().is_some_and(|s| s.scroll == Some(false))
+    }
+
     /// The scroll wheel's settings. `None` for a device that answers none of them.
     pub fn scroll_wheel(&self) -> Result<Option<ScrollWheel>> {
-        if !matches!(self.spec.as_ref().map(|s| s.kind), Some(crate::Kind::Mouse)) {
+        if !matches!(self.spec.as_ref().map(|s| s.kind), Some(crate::Kind::Mouse)) || self.scroll_blocked() {
             return Ok(None);
         }
         let (mode, precision) = match self.scroll_get(cmd::SCROLL_MODE.get()) {

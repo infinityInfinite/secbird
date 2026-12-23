@@ -256,6 +256,8 @@ impl DeviceProfiles {
             .chain(saved)
             .filter(|k| !profile.buttons.contains_key(*k))
             .collect();
+        // Keys remapped in software have nothing on the device to put back.
+        let others: Vec<&String> = others.into_iter().filter(|k| !soft_key(k, dev)).collect();
         let active_slot = (!others.is_empty()).then(|| dev.saved_slot());
         for key in others {
             let result = self.reset_button_in_slot(key, dev, active_slot.unwrap_or(1));
@@ -275,6 +277,9 @@ impl DeviceProfiles {
     /// Put a button or key (a setting key like `side-forward/hypershift`) back to its original
     /// setting: what it held before "Save to mouse" wrote the active slot, else the slot's own.
     pub fn reset_button(&self, key: &str, dev: &Device) -> Result<bool> {
+        if soft_key(key, dev) {
+            return Ok(false);
+        }
         self.reset_button_in_slot(key, dev, dev.saved_slot())
     }
 
@@ -522,7 +527,7 @@ impl Profile {
         self.apply_settings(dev, true)
     }
 
-    fn apply_settings(&self, dev: &Device, lighting: bool) -> Vec<Applied> {
+    pub(crate) fn apply_settings(&self, dev: &Device, lighting: bool) -> Vec<Applied> {
         let mut out = Vec::new();
         let mut push = |setting: String, result: Result<()>| out.push(Applied { setting, result });
 
@@ -553,18 +558,20 @@ impl Profile {
         }
         // The mode first: the mouse refuses to skip the mode it is in, so skipping the one it
         // was in before would fail. The mode in use is never skipped.
-        if let Some(m) = self.scroll.mode {
+        // A mouse whose wheel settings are turned off keeps what it has (#126).
+        let scroll = if dev.scroll_blocked() { crate::scroll::ScrollSettings::default() } else { self.scroll.clone() };
+        if let Some(m) = scroll.mode {
             push(format!("scroll mode {m}"), dev.set_scroll_mode(m));
         }
-        if let Some(disabled) = &self.scroll.disabled {
-            let disabled: Vec<_> = disabled.iter().copied().filter(|d| Some(*d) != self.scroll.mode).collect();
+        if let Some(disabled) = &scroll.disabled {
+            let disabled: Vec<_> = disabled.iter().copied().filter(|d| Some(*d) != scroll.mode).collect();
             let text = crate::scroll::modes_text(&disabled);
             push(format!("scroll modes off: {text}"), dev.set_scroll_disabled(&disabled));
         }
-        if let Some(a) = self.scroll.acceleration {
+        if let Some(a) = scroll.acceleration {
             push(format!("scroll acceleration {a}"), dev.set_scroll_acceleration(a));
         }
-        if let Some(a) = self.scroll.smart_reel {
+        if let Some(a) = scroll.smart_reel {
             push(format!("smart-reel {a}"), dev.set_smart_reel(a));
         }
         for (name, zone) in self.lighting.iter().filter(|_| lighting) {
@@ -614,6 +621,8 @@ impl Profile {
     fn apply_buttons(&self, dev: &Device) -> Vec<Applied> {
         self.buttons
             .iter()
+            // The tray's keyboard hook does these (see `crate::softkeys`).
+            .filter(|(key, _)| !soft_key(key, dev))
             .map(|(key, action)| {
                 let result = crate::buttons::parse_setting_key(key).and_then(|(input, layer)| {
                     let action: crate::buttons::Action = action.parse()?;
@@ -623,6 +632,11 @@ impl Profile {
             })
             .collect()
     }
+}
+
+/// Whether setting `key` is a key that `dev` has remapped in software, not by its firmware.
+fn soft_key(key: &str, dev: &Device) -> bool {
+    key.starts_with(crate::buttons::KEY_PREFIX) && dev.software_keys()
 }
 
 impl Serialize for Rgb {
