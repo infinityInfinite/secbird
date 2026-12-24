@@ -20,6 +20,8 @@ mod sensors;
 #[cfg(windows)]
 mod settings;
 #[cfg(windows)]
+mod softkeys;
+#[cfg(windows)]
 mod studio;
 #[cfg(windows)]
 mod win;

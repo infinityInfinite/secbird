@@ -232,6 +232,9 @@ pub fn set_button(
     if let (Some(action), crate::buttons::Input::Button(id)) = (action, input) {
         keeps_a_left_click(dev, id, layer, action)?;
     }
+    if let (crate::buttons::Input::Key(_), true) = (input, dev.software_keys()) {
+        return set_software_key(dev, store, key, layer, action);
+    }
     let profiles = store.for_device(dev);
     match action {
         Some(action) => {
@@ -240,6 +243,36 @@ pub fn set_button(
         }
         None => {
             profiles.reset_button(&key, dev)?;
+            profiles.active_mut().buttons.remove(&key);
+        }
+    }
+    store.save()
+}
+
+/// A key on a keyboard whose firmware doesn't remap ([`Device::software_keys`]): only the
+/// profile changes, and the tray's keyboard hook does the rest while it runs.
+fn set_software_key(
+    dev: &Device,
+    store: &mut Store,
+    key: String,
+    layer: crate::buttons::Layer,
+    action: Option<crate::buttons::Action>,
+) -> Result<()> {
+    use crate::error::Error;
+    if layer == crate::buttons::Layer::HyperShift {
+        return Err(Error::Unsupported(format!("{} has no HyperShift layer: its keys are remapped by Secretarybird", dev.name())));
+    }
+    let profiles = store.for_device(dev);
+    match action {
+        Some(action) if !crate::softkeys::supported(&action) => {
+            return Err(Error::Unsupported(format!(
+                "{action} can't be done by a key Secretarybird remaps: use a key, a key combination, a media key or disabled"
+            )))
+        }
+        Some(action) => {
+            profiles.active_mut().buttons.insert(key, action.to_string());
+        }
+        None => {
             profiles.active_mut().buttons.remove(&key);
         }
     }

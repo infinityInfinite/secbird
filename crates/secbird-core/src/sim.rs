@@ -1573,6 +1573,24 @@ mod tests {
     }
 
     #[test]
+    fn wheel_settings_turned_off_in_the_device_list_send_nothing() {
+        // #126: writing the wheel settings stopped the Basilisk V4 Pro's wheel.
+        use crate::{Assist, ScrollMode};
+        let sim = Sim::naga();
+        let spec = Sim::spec_for(NAGA_PID).map(|s| crate::DeviceSpec { scroll: Some(false), ..s });
+        let dev = sim.open(NAGA_PID, spec).unwrap();
+        assert!(dev.scroll_wheel().unwrap().is_none(), "no wheel section");
+        let before = sim.state().scroll.clone();
+        assert!(dev.set_scroll_mode(ScrollMode::FreeSpin).is_err());
+        assert!(dev.set_scroll_acceleration(Assist::On(4)).is_err());
+        assert!(dev.set_smart_reel(Assist::On(0)).is_err());
+        assert_eq!(sim.state().scroll, before, "nothing reached the mouse");
+        let mut p = crate::profile::Profile::default();
+        p.scroll.acceleration = Some(Assist::On(4));
+        assert!(p.apply_settings(&dev, true).iter().all(|a| !a.setting.contains("scroll")), "a profile leaves it alone too");
+    }
+
+    #[test]
     fn naga_scroll_wheel_settings() {
         use crate::{Assist, ScrollMode};
         let sim = Sim::naga();
@@ -1723,6 +1741,19 @@ mod tests {
         assert_eq!(dev.button(5, Layer::HyperShift).unwrap(), Action::TurboMouse { button: 1, rate: 10 });
         assert!(p.apply("Default", &dev).iter().all(|a| a.result.is_ok()));
         assert_eq!(dev.button(5, Layer::HyperShift).unwrap(), Action::Mouse(5));
+    }
+
+    #[test]
+    fn a_modifier_as_key_bind_reaches_the_mouse_as_a_keystroke() {
+        use crate::buttons::{Action, Layer};
+        let sim = Sim::mouse();
+        let dev = open(&sim, MOUSE_PID);
+        let bind: Action = "key:ctrl+win".parse().unwrap();
+        assert!(dev.set_button(5, Layer::Normal, bind).unwrap());
+        // Ctrl as a modifier bit and left Win as the key (usage 0xE3), the way Synapse writes
+        // this bind: two modifier bits with no key send no keystroke at all.
+        assert_eq!(sim.state().buttons[&(0, 5, 0)], (2, [0x01, 0xE3, 0, 0, 0]));
+        assert_eq!(dev.button(5, Layer::Normal).unwrap(), bind, "and it survives the read back");
     }
 
     #[test]

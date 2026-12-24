@@ -14,6 +14,9 @@ use crate::error::{Error, Result};
 use crate::features::Rgb;
 use serde::{Deserialize, Serialize};
 
+/// Pause after each streamed row on keyboards with the older lighting commands (#101).
+const STANDARD_GAP: std::time::Duration = std::time::Duration::from_millis(2);
+
 /// A profile's PC-rendered lighting: layers drawn bottom first.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Scene {
@@ -864,6 +867,9 @@ impl Device {
     }
 
     fn stream_row(&self, row: u8, colors: &[Rgb]) -> Result<()> {
+        // Older keyboards drop some of the rows and the show command when they arrive back
+        // to back, so animations stutter; a 2 ms gap after each row keeps 30 fps smooth
+        // (measured on a BlackWidow Chroma by BryanSmithDev, #101).
         for (i, chunk) in colors.chunks(cmd::MATRIX_FRAME_MAX_KEYS).enumerate() {
             let first = (i * cmd::MATRIX_FRAME_MAX_KEYS) as u8;
             let last = first + chunk.len() as u8 - 1;
@@ -878,6 +884,7 @@ impl Device {
                     let mut args = vec![0xFF, row, first, last];
                     args.extend(rgb);
                     self.send_only(cmd::GRID_FRAME, cmd::GRID_FRAME_SIZE, &args)?;
+                    std::thread::sleep(STANDARD_GAP);
                 }
                 _ => return Err(Error::Unsupported(format!("streamed lighting on {}", self.name()))),
             }

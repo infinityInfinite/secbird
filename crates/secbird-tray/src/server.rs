@@ -235,7 +235,14 @@ impl Server {
             ("GET", "/api/settings") => Ok(settings_json(&engine)),
             ("GET", "/api/export") => Store::load(&config_dir().join("profiles.json"))
                 .and_then(|s| serde_json::to_value(&s).map_err(|e| Error::Db(e.to_string()))),
-            ("POST", path) => post(&mut engine, path, &req.body),
+            ("POST", path) => {
+                let answer = post(&mut engine, path, &req.body);
+                // Changes to keys or profiles reach the software key remap at once.
+                if ["button", "profile", "import", "restore", "key"].iter().any(|w| path.contains(w)) {
+                    engine.update_soft_keys();
+                }
+                answer
+            }
             _ => return Response::text("404 Not Found", "Not found"),
         };
         match result {
@@ -350,11 +357,33 @@ struct Body {
 /// Every button of a mouse with what it does on each layer, and which ones the active
 /// profile remaps. When `include_slots` is true (initial section load and after slot
 /// actions), also reads the hardware slot list on models opted in via `onboard_profiles`.
+/// What a key does on a keyboard remapped in software when nothing remaps it: itself.
+fn own_key(input: secbird_core::buttons::Input) -> String {
+    use secbird_core::buttons::{Action, Input, KEYS};
+    match input {
+        Input::Key(id) => KEYS.iter().find(|k| k.0 == id).map_or_else(String::new, |k| Action::Key { modifiers: 0, usage: k.3 }.to_string()),
+        Input::Button(_) => String::new(),
+    }
+}
+
 fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
     use secbird_core::buttons::{setting_key, Input, Layer};
     // Keyboards, keypads and laptops list their keys; everything else its mouse buttons.
     let keyboard = dev.spec.as_ref().is_some_and(|s| matches!(s.kind, Kind::Keyboard | Kind::Keypad | Kind::Laptop));
+    // Keys remapped in software: the device can't say what they do, the profile does.
+    let software = keyboard && dev.software_keys();
     let inputs: Vec<(Input, _)> = match keyboard {
+        true if software => {
+            let remaps = &store.for_device(dev).active().buttons;
+            dev.software_key_list()
+                .into_iter()
+                .map(|(id, own)| {
+                    let input = Input::Key(id);
+                    let now = remaps.get(&input.name()).and_then(|a| a.parse().ok()).unwrap_or(own);
+                    (input, now)
+                })
+                .collect()
+        }
         true => dev.keys().into_iter().map(|(id, a)| (Input::Key(id), a)).collect(),
         false => dev.buttons().into_iter().map(|(id, a)| (Input::Button(id), a)).collect(),
     };
@@ -387,6 +416,7 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
             let is_remapped = |layer| remapped.contains_key(&setting_key(&name, layer));
             // What the device itself holds: the live value unless the active profile remapped it.
             let saved = |layer, live: Option<String>| match is_remapped(layer) {
+                _ if software => Some(own_key(input)),
                 true => original(&setting_key(&name, layer))
                     .or_else(|| dev.slot_input(active_slot, input, layer).map(|a| a.to_string()).ok()),
                 false => live,
@@ -416,6 +446,7 @@ fn buttons_json(dev: &Device, store: &mut Store, include_slots: bool) -> Value {
         .collect();
     let onboard = onboard_active.or(profiles.onboard.as_ref()).map(save_json);
     let mut out = json!({
+        "software": software,
         "buttons": list,
         "onboard": onboard,
         "onboard_saves": onboard_saves,
@@ -842,7 +873,31 @@ fn app_post(engine: &mut Engine, path: &str, b: &Body) -> Option<Result<Value, E
             }
             Ok(json!({ "version": r.version }))
         })(),
+        "/api/import-synapse-db" => (|| {
+            let dir = secbird_core::synapse_db::default_dir()
+                .ok_or_else(|| Error::NotFound("Synapse 4's profiles on this PC (is Synapse 4 installed?)".into()))?;
+            let db = secbird_core::Db::load(Some(&config_dir().join("devices.json"))).or_else(|_| secbird_core::Db::builtin())?;
+            let found = secbird_core::synapse_db::read_profiles(&dir)?;
+            let mut store = Store::load(&config_dir().join("profiles.json"))?;
+            let (mut added, mut skipped, mut names) = (0, Vec::new(), Vec::new());
+            for (product, bodies) in found {
+                let r = secbird_core::synapse::import_profiles(product, None, &bodies, &db, &engine.all_keys());
+                added += store.import(r.store);
+                skipped.extend(r.skipped);
+                names.push(r.device);
+            }
+            store.save()?;
+            Ok(json!({ "added": added, "device": names.join(", "), "skipped": skipped, "state": state(engine) }))
+        })(),
         "/api/import" => (|| {
+            if secbird_core::synapse::is_export(&b.data) {
+                let db = secbird_core::Db::load(Some(&config_dir().join("devices.json"))).or_else(|_| secbird_core::Db::builtin())?;
+                let r = secbird_core::synapse::import(&b.data, &db, &engine.all_keys())?;
+                let mut store = Store::load(&config_dir().join("profiles.json"))?;
+                let added = store.import(r.store);
+                store.save()?;
+                return Ok(json!({ "added": added, "device": r.device, "skipped": r.skipped, "state": state(engine) }));
+            }
             let incoming: Store = serde_json::from_value(b.data.clone())
                 .map_err(|e| Error::InvalidArg(format!("not a Secretarybird export: {e}")))?;
             let mut store = Store::load(&config_dir().join("profiles.json"))?;

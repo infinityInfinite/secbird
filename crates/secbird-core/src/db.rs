@@ -113,6 +113,10 @@ pub struct DeviceSpec {
     pub wireless: bool,
     #[serde(default)]
     pub onboard_profiles: u8,
+    /// `false`: leave the scroll wheel settings alone. They read back fine on the Basilisk
+    /// V4 Pro, but writing them stopped its wheel until Synapse put it right (#126).
+    #[serde(default)]
+    pub scroll: Option<bool>,
     /// Where this entry's facts come from (e.g. "synapse-descriptor", "openrazer").
     #[serde(default)]
     pub source: String,
@@ -179,6 +183,11 @@ impl Db {
 
     pub fn get(&self, pid: u16) -> Option<&DeviceSpec> {
         self.specs.get(&pid)
+    }
+
+    /// Every entry, in no particular order.
+    pub fn all(&self) -> impl Iterator<Item = &DeviceSpec> {
+        self.specs.values()
     }
 
     /// The name of a device connected over Bluetooth, e.g. "DeathAdder V2 Pro (Bluetooth)".

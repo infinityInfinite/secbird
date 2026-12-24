@@ -198,7 +198,7 @@ pub const KEYS: &[(u8, &str, &str, u8)] = &[
 
 /// Profile and CLI names of keys carry this prefix, so `key-left` (the arrow) and `left`
 /// (the mouse button) stay apart.
-const KEY_PREFIX: &str = "key-";
+pub(crate) const KEY_PREFIX: &str = "key-";
 
 /// A key's id from its name without the `key-` prefix (`capslock`, or `id57`).
 pub fn key_id(name: &str) -> Option<u8> {
@@ -492,7 +492,12 @@ pub(crate) fn key_usage(name: &str) -> Option<u8> {
             n @ 13..=24 => Some(0x68 + n - 13),
             _ => None,
         },
-        _ => KEY_NAMES.iter().find(|k| k.1 == name).map(|k| k.0),
+        _ => KEY_NAMES
+            .iter()
+            .find(|k| k.1 == name)
+            .map(|k| k.0)
+            // A modifier named as the key itself: left Ctrl is usage 0xE0, and so on.
+            .or_else(|| MODIFIERS.iter().position(|m| m.1 == name).map(|i| 0xE0 + i as u8)),
     }
 }
 
@@ -560,14 +565,22 @@ pub(crate) fn key_name(usage: u8) -> String {
     }
 }
 
-/// `ctrl+shift+a` -> (modifier bits, usage). A modifier on its own (`ctrl`) is sent
-/// as that modifier with no key, as Synapse does.
+/// `ctrl+shift+a` -> (modifier bits, usage).
+///
+/// When every part names a modifier (`ctrl+win`, or `ctrl` alone), the last one is the key, sent as its own usage (0xE0..=0xE7) rather than a second modifier
+/// bit. Modifier bits alone, with no key, produce no keystroke at all, and this is the
+/// reading that survives a round trip through [`combo_name`], which spells usages
+/// 0xE0..=0xE7 with their modifier names (#16).
 pub(crate) fn parse_combo(s: &str) -> Result<(u8, u8)> {
     let bad = || Error::InvalidArg(format!("unknown key '{s}' (e.g. a, f5, ctrl+c, space, volume keys are media:...)"));
     let mut modifiers = 0;
     let mut usage = None;
-    for part in s.split('+').map(str::trim) {
-        if let Some(m) = MODIFIERS.iter().find(|m| m.1 == part) {
+    let parts: Vec<&str> = s.split('+').map(str::trim).collect();
+    let modifier_name = |p: &str| MODIFIERS.iter().any(|m| m.1 == p);
+    let trailing_key = parts.iter().all(|p| modifier_name(p));
+    let last = parts.len() - 1;
+    for (i, part) in parts.into_iter().enumerate() {
+        if let Some(m) = MODIFIERS.iter().find(|m| m.1 == part).filter(|_| !(trailing_key && i == last)) {
             modifiers |= m.0;
         } else if usage.is_none() {
             usage = Some(match part.strip_prefix("0x") {
@@ -903,6 +916,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_lone_modifier_is_a_key_too() {
+        // Synapse stores a lone Alt as the key E2 (#16); modifier bits with no key type nothing.
+        assert_eq!("key:ctrl".parse::<Action>().unwrap(), Action::Key { modifiers: 0, usage: 0xE0 });
+        assert_eq!("key:ralt".parse::<Action>().unwrap(), Action::Key { modifiers: 0, usage: 0xE6 });
+        // A profile saved with the bit form reads the same and is written as a key next time.
+        assert_eq!(Action::Key { modifiers: 0x01, usage: 0 }.to_string().parse::<Action>().unwrap(), "key:ctrl".parse().unwrap());
+    }
+
+    #[test]
     fn actions_round_trip_through_text_and_bytes() {
         for text in [
             "disabled",
@@ -916,6 +938,10 @@ mod tests {
             "key:space",
             "key:num1",
             "key:ctrl+num-plus",
+            // A modifier sent as the key, which Synapse uses for Ctrl+Win-style binds (#16).
+            "key:ctrl+win",
+            "key:win",
+            "key:ctrl+alt+rwin",
             "key:menu",
             "turbo:left@15",
             "turbo:key:e@10",
@@ -949,6 +975,9 @@ mod tests {
         // Written to real hardware: side button typed "a".
         assert_eq!("key:a".parse::<Action>().unwrap().encode(), (2, 2, [0, 4, 0, 0, 0]));
         assert_eq!("forward".parse::<Action>().unwrap().encode(), (1, 1, [5, 0, 0, 0, 0]));
+        // Read back from a Naga V2 HyperSpeed (00B4) whose slot Synapse had written: Ctrl as a
+        // modifier bit, left Win as the key E3, not Ctrl and Win as two bits with no key.
+        assert_eq!("key:ctrl+win".parse::<Action>().unwrap().encode(), (2, 2, [0x01, 0xE3, 0, 0, 0]));
         // Synapse stores a lone Alt as the key E2, not as a modifier bit (#16).
         assert_eq!(Action::decode(2, [0, 0xE2, 0, 0, 0]).to_string(), "key:alt");
         assert_eq!(button_label(128), "Extra side button");

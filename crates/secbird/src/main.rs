@@ -129,7 +129,11 @@ PROFILES:
                             (e.g. cs2.exe); no programs clears the list
   apply                     Re-send the active profile to the device
   export <file>             Save all profiles of all devices to a file
-  import <file>             Add profiles from an exported file (keeps yours)
+  import <file> [--dry-run] Add profiles from a backup or a Synapse 4 export (.synapse4),
+                            keeping yours; --dry-run shows what would come in
+  import-synapse [<folder>] [--dry-run]
+                            Add the profiles Synapse 4 has on this PC (read straight from
+                            its database, Synapse can stay open), or from a copied folder
 
 CLEANUP (Razer's background services and startup entries; drivers are never touched):
   debloat                   Show what Razer runs in the background (changes nothing)
@@ -201,6 +205,42 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
     if command == "debloat" {
         return debloat_cmd(&args[1..]);
     }
+    if command == "import-synapse" {
+        let dry_run = args.iter().any(|a| a == "--dry-run");
+        let dir = match args[1..].iter().find(|a| !a.starts_with("--")) {
+            Some(d) => std::path::PathBuf::from(d),
+            None => secbird_core::synapse_db::default_dir().ok_or_else(|| {
+                Error::NotFound("Synapse 4's database (is Synapse installed? Or give its folder: import-synapse <folder>)".into())
+            })?,
+        };
+        let db = Db::load(Some(&config_dir().join("devices.json")))?;
+        let connected: Vec<String> = match HidApi::new() {
+            Ok(api) => discover(&api, &db).iter().map(Device::key).collect(),
+            Err(_) => Vec::new(),
+        };
+        let found = secbird_core::synapse_db::read_profiles(&dir)?;
+        if found.is_empty() {
+            println!("No profiles in {}.", dir.display());
+            return Ok(());
+        }
+        let mut store = Store::load(&config_dir().join("profiles.json"))?;
+        let mut added = 0;
+        for (product, bodies) in found {
+            let r = secbird_core::synapse::import_profiles(product, None, &bodies, &db, &connected);
+            print_synapse(&r);
+            println!();
+            if !dry_run {
+                added += store.import(r.store);
+            }
+        }
+        if dry_run {
+            println!("Nothing saved (--dry-run).");
+        } else {
+            store.save()?;
+            println!("Imported {added} profile(s). Existing profiles were kept; clashing names got \"(imported)\".");
+        }
+        return Ok(());
+    }
     if command == "export" || command == "import" {
         let file = args.get(1).ok_or_else(|| Error::InvalidArg(format!("usage: {command} <file>")))?;
         let path = std::path::Path::new(file);
@@ -214,11 +254,33 @@ Download: {}", r.version, secbird_core::update::CURRENT, r.url),
             if !path.exists() {
                 return Err(Error::NotFound(file.clone()));
             }
-            let incoming = Store::load(path)?;
-            let connected: Vec<String> = match (HidApi::new(), Db::load(Some(&config_dir().join("devices.json")))) {
-                (Ok(api), Ok(db)) => discover(&api, &db).iter().map(Device::key).collect(),
-                _ => Vec::new(),
+            let db = Db::load(Some(&config_dir().join("devices.json")))?;
+            let connected: Vec<String> = match HidApi::new() {
+                Ok(api) => discover(&api, &db).iter().map(Device::key).collect(),
+                Err(_) => Vec::new(),
             };
+            let dry_run = args.iter().any(|a| a == "--dry-run");
+            let text = std::fs::read_to_string(path).map_err(|e| Error::Db(format!("{file}: {e}")))?;
+            let json: serde_json::Value = serde_json::from_str(text.trim_start_matches('\u{feff}'))
+                .map_err(|e| Error::InvalidArg(format!("{file}: not a profile file ({e})")))?;
+            if secbird_core::synapse::is_export(&json) {
+                let r = secbird_core::synapse::import(&json, &db, &connected)?;
+                print_synapse(&r);
+                if dry_run {
+                    println!("\nNothing saved (--dry-run).");
+                    return Ok(());
+                }
+                let added = store.import(r.store);
+                store.save()?;
+                println!("\nImported {added} profile(s). Existing profiles were kept; clashing names got \"(imported)\".");
+                return Ok(());
+            }
+            let incoming: Store = serde_json::from_value(json).map_err(|e| Error::InvalidArg(format!("{file}: not a Secretarybird backup or Synapse export ({e})")))?;
+            if dry_run {
+                let count: usize = incoming.devices.values().map(|d| d.profiles.len()).sum();
+                println!("{count} profile(s) in {file}. Nothing saved (--dry-run).");
+                return Ok(());
+            }
             let added = store.import_for(incoming, &connected);
             store.save()?;
             println!("Imported {added} profile(s). Existing profiles were kept; clashing names got \"(imported)\".");
@@ -1012,7 +1074,19 @@ fn key_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error
             Some(_) => Error::Unsupported(format!("{} has no keyboard keys (see `secbird button`)", dev.name())),
         }
     };
+    let software = dev.software_keys();
     match args.as_slice() {
+        [] | ["list"] if software => {
+            let remaps = &store.for_device(dev).active().buttons;
+            println!("{} is remapped by Secretarybird (the tray does it while it runs):", dev.name());
+            for (id, own) in dev.software_key_list() {
+                let key = Input::Key(id);
+                let name = key.name();
+                let action = remaps.get(&name).cloned().unwrap_or_else(|| own.to_string());
+                println!("  {:<16} {action:<24} {}", &name["key-".len()..], key.label());
+            }
+            Ok(())
+        }
         [] | ["list"] => {
             let keys = dev.keys();
             if keys.is_empty() {
@@ -1037,6 +1111,10 @@ fn key_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error
         [key, "reset"] => {
             let input = input(key)?;
             actions::set_button(dev, store, &input.name(), layer, None)?;
+            if software {
+                println!("{key}: back to itself");
+                return Ok(());
+            }
             println!("{key}: back to {}", dev.input(input, layer)?);
             Ok(())
         }
@@ -1052,6 +1130,9 @@ fn key_cmd(dev: &Device, store: &mut Store, rest: &[String]) -> Result<(), Error
             }
             let on = if layer == Layer::HyperShift { " (Hypershift)" } else { "" };
             println!("{key}{on} now does {action}");
+            if software {
+                println!("(Secretarybird remaps this keyboard itself: the tray does it while it runs, on every keyboard.)");
+            }
             Ok(())
         }
         _ => Err(Error::InvalidArg("usage: key [list|restore-all] | key <key> <action|reset> [--hypershift]".into())),
@@ -1334,6 +1415,42 @@ fn hidraw_blocked(api: &HidApi) -> bool {
 const NOT_ANSWERING_HINT: &str = "; is Synapse running?";
 #[cfg(not(windows))]
 const NOT_ANSWERING_HINT: &str = "";
+
+fn print_synapse(r: &secbird_core::synapse::Imported) {
+    println!("Synapse profiles for {}: {}", r.device, r.profiles);
+    for (key, device) in &r.store.devices {
+        for (name, profile) in &device.profiles {
+            println!("\n  {name}  ({key})");
+            if let Some(s) = &profile.dpi_stages {
+                let list: Vec<String> = s.stages.iter().map(|(x, y)| if x == y { x.to_string() } else { format!("{x}x{y}") }).collect();
+                println!("    dpi stages  {} (stage {} in use)", list.join(" "), s.active);
+            }
+            if let Some((x, y)) = profile.dpi {
+                println!("    dpi         {x}x{y}");
+            }
+            if let Some(hz) = profile.polling {
+                println!("    polling     {hz} Hz");
+            }
+            if let Some(m) = profile.scroll.mode {
+                println!("    wheel mode  {m}");
+            }
+            for (zone, z) in &profile.lighting {
+                match (z.off, z.brightness) {
+                    (true, _) => println!("    {zone:<11} off"),
+                    (false, Some(pct)) => println!("    {zone:<11} brightness {pct}%"),
+                    _ => {}
+                }
+            }
+            for (button, action) in &profile.buttons {
+                println!("    {button:<24} {action}");
+            }
+        }
+    }
+    if !r.skipped.is_empty() {
+        println!("\nLeft out:");
+        r.skipped.iter().for_each(|s| println!("  {s}"));
+    }
+}
 
 #[cfg(not(windows))]
 fn debloat_cmd(_: &[String]) -> Result<(), Error> {

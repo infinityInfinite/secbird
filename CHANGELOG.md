@@ -1,8 +1,30 @@
 # Changelog
 
-## [Unreleased]
+## [0.7.0] - 2026-12-23
 
 ### Added
+
+- Key remapping on keyboards whose firmware doesn't take Razer's remap commands (BlackWidow
+  Chroma #101, BlackWidow Chroma V2 #49, Reclusa X Mini #58 and others): Secretarybird remaps
+  their keys itself, through a keyboard hook in the tray that runs only while such a keyboard's
+  active profile remaps a key. Same Keys screen and `secbird key` command as before. A key can
+  send another key, a shortcut, a media key or nothing. Limits: it works while the tray runs,
+  the key changes on every keyboard (Windows doesn't say which keyboard a blocked key came
+  from), not in administrator windows unless the tray runs as administrator, and some
+  anti-cheat ignores it. Keypads (Tartarus) aren't included yet, since their keys are the same
+  as the main keyboard's.
+- Keys screen: under a key's action, a list of every remapped key ("Caps Lock → Esc", click to
+  open, × to put back), a Swap button when a key types another single key, and a warning when
+  a remap leaves a key that nothing types any more.
+- Import profiles from Razer Synapse 4: Settings → "Import from Synapse". "From this PC" reads
+  them straight from Synapse's own database (Synapse can stay open; `secbird import-synapse`, or
+  `import-synapse <folder>` for a copied database folder), "Choose a file…" takes a `.synapse4`
+  file from Synapse's profile menu → Export (`secbird import <file>`); `--dry-run` shows what
+  comes in first. Brings in DPI and DPI stages, polling rate, scroll wheel
+  mode, acceleration and Smart-Reel, brightness, and button and key remaps (keys, mouse buttons,
+  turbo, DPI, profile, media, HyperShift, disabled), on both layers. Your profiles are kept; what
+  can't come along yet (lighting effects, macros, launching a program) is listed. Checked on a
+  Basilisk V3 against what Synapse wrote into the mouse (#107, thanks Unkn0wnSignal).
 - Settings → "Lights off when the PC sleeps" (off by default): a wireless keyboard charging on its
   cable while on its receiver stays powered when the PC sleeps or shuts down, and shone all night.
   Its lights now fade out then and come back on wake. Only that case: on the cable alone or the
@@ -38,6 +60,8 @@
   in the editor. The settings apply across all profiles and use the receiver's capture endpoint.
 - BlackWidow V4 Tenkeyless HyperSpeed Low-Profile (`02D2`, on its HyperSpeed dongle): lighting,
   battery, polling rate and key remaps (#133). The Cobra Pro gets its underglow zone (#133).
+- Naga Pro: the side number grid and the profile LED can be lit on their own, next to the logo
+  and scroll wheel (#136, thanks LackOfDPS).
 - The tray menu lists a device's profiles in a submenu when it has more than 6, so Exit stays on
   screen (#107). The menu is dark when Windows apps are set to dark.
 - `secbird report` reads the scroll wheel settings on mice (#105, #108), and tries Synapse's
@@ -53,6 +77,17 @@
   replies to stderr for diagnosing device issues; serial replies are redacted.
 
 ### Fixed
+- A button bound to a combination of modifiers, such as `key:ctrl+win`, presses the last one as a
+  key with the others held, the way Synapse writes it. It used to reach the device as modifier
+  bits with no key, which sends no keystroke at all, and both forms read back as the same text so
+  `profile use` kept writing it again (#134, EnolCook). A lone modifier (`key:ctrl`) is sent
+  as a key the same way.
+- Basilisk V4 Pro: the scroll wheel settings are hidden and never written. Changing one stopped
+  the wheel scrolling until Synapse reset it (#126, thanks markuskonojacki). They come back once
+  its wheel commands are understood.
+- Studio effects stuttered on older keyboards (BlackWidow Chroma): rows sent back to back were
+  dropped. A 2 ms gap after each row makes them smooth at 30 fps (#101, measured by
+  BryanSmithDev).
 - A wireless mouse that lost its button remaps in sleep gets them back even when the first
   remapped button holds what the mouse has saved anyway. The tray read back only that one, so a
   Naga V2 HyperSpeed whose grid-1 is `key:1` in the profile and in its on-board slot kept the
