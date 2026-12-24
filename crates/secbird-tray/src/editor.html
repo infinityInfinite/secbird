@@ -308,6 +308,10 @@
   #studioKb .lamp { fill: var(--stage-lamp); stroke: var(--stage-lamp-edge); stroke-width: .02; transition: fill .08s linear; }
   #studioKb text.zl { fill: var(--stage-label); font-size: .19px; font-weight: 650; letter-spacing: .03px; text-transform: uppercase; }
   #studioKb text.zh { fill: var(--stage-hex); font-size: .16px; font-family: ui-monospace, "Cascadia Mono", Consolas, monospace; letter-spacing: .01px; font-variant-numeric: tabular-nums; }
+  .remaps { display: grid; gap: 4px; }
+  .remap { display: grid; grid-template-columns: minmax(90px, auto) 1fr auto; align-items: center; gap: 10px; padding: 2px 4px 2px 10px; border-radius: 8px; background: var(--raise); }
+  .remap.on { box-shadow: inset 0 0 0 1px var(--accent); }
+  .remap .link { justify-self: start; }
   .st-warn { color: var(--warn-text); background: var(--warn-bg); border: 1px solid var(--warn-line); border-radius: 8px; padding: 8px 10px; }
   .fxcard:disabled { opacity: .45; cursor: not-allowed; }
   .st-status { display: inline-flex; align-items: center; gap: 8px; margin: 0; font-size: 12.5px; color: var(--muted); }
@@ -1381,9 +1385,10 @@ function keyTiles(t, cur) {
   if (!cur.rows.length) {
     t.append(el('p', { className: 'hint', textContent: btnFailed[dev.id] ? uiText('Couldn’t read the keys. Unplug and replug it, then open this again.')
       : btnLayer === 'hypershift' ? uiText`This ${holder()} has no HyperShift layer to change.`
-      : uiText`Key remapping isn’t supported on this ${holder()} yet. It doesn’t take Razer’s remap commands, so it needs a remap done by Secretarybird itself, which isn’t built yet.` }));
+      : uiText`Key remapping isn’t supported on this ${holder()} yet. It doesn’t take Razer’s remap commands, and Secretarybird can’t yet tell its keys apart from your main keyboard’s.` }));
     return;
   }
+  if (softKeysData[dev.id]) t.append(el('p', { className: 'hint', textContent: uiText`This ${holder()} doesn’t take Razer’s remap commands, so Secretarybird remaps its keys itself, while the tray runs. A remapped key changes on every keyboard you type on. It doesn’t work in windows run as administrator unless Secretarybird runs as administrator too, and some anti-cheat ignores it.` }));
   const rows = new Map(cur.rows.map(r => [r.key, r])), drawn = new Set(), keys = remapLayout();
   if (keys) {
     const w = Math.max(...keys.map(k => k.x + k.w)), h = Math.max(...keys.map(k => k.y + k.h));
@@ -3506,8 +3511,14 @@ function actionLabel(a) {
   return a.replace(/[-:]/g, ' ').replace(/^./, c => c.toUpperCase());
 }
 
+// Keyboards whose keys Secretarybird remaps itself, by device id (see softkeys.rs).
+const softKeysData = {};
+// What a key remapped in software can do: keys, shortcuts, media keys, off.
+const softChoice = v => v === 'key' || v === 'disabled' || v.startsWith('media:');
+
 function applyButtonsReply(id, r) {
   btnData[id] = r.buttons;
+  softKeysData[id] = !!r.software;
   onboardData[id] = r.onboard;
   if (r.onboard_slots !== undefined) {
     onboardSlotsData[id] = r.onboard_slots || null;
@@ -3542,9 +3553,10 @@ function buttonEditor(box, name) {
   BTN_CHOICES.forEach(([group, opts]) => {
     if (isBoard() && group === uiText('Sensitivity')) return; // a keyboard has no DPI
     if (group === uiText('Macro') && !dev.macros) return; // no macro memory, so nothing to play (#67)
+    const shown = opts.filter(([v]) => !(isBoard() && v === 'scroll-mode:1') && !(softKeysData[dev.id] && !softChoice(v)));
+    if (!shown.length) return;
     const g = el('optgroup', { label: group });
-    opts.filter(([v]) => !(isBoard() && v === 'scroll-mode:1'))
-      .forEach(([v, t]) => { g.append(new Option(t, v, false, v === choice)); found ||= v === choice; });
+    shown.forEach(([v, t]) => { g.append(new Option(t, v, false, v === choice)); found ||= v === choice; });
     sel.append(g);
   });
   if (!found) sel.prepend(new Option(actionLabel(action) + uiText(' (as saved)'), action, false, true)); // only Synapse sets these
@@ -3633,6 +3645,42 @@ function buttonEditor(box, name) {
     el('div', { className: 'row' }, sel, keyIn, modBox, macroSel, playSel, numIn, numLabel)));
   if (b.remapped[btnLayer]) box.append(el('div', { className: 'edgroup' }, el('h3', { textContent: uiText`Stored on the ${holder()}` }),
     el('div', { className: 'row' }, el('span', { textContent: actionLabel(saved) || uiText('Unknown') }), el('button', { className: 'ghost', textContent: uiText('Restore'), title: uiText`Put back what the ${holder()} stores`, onclick: () => assign(b.name, '') }))));
+  keyOverviewDraw = null;
+  if (isBoard() && btnLayer === 'normal' && b.name.startsWith('key-')) {
+    const ov = el('div', { className: 'edgroup' });
+    box.append(ov);
+    keyOverviewDraw = () => keyOverview(ov, b.name);
+    keyOverviewDraw();
+  }
+}
+
+// Redraws the key overview of the open key panel after a change.
+let keyOverviewDraw = null;
+
+// Under a key's action: every key of the keyboard that does something else now ("this key →
+// that"), a swap when this key types another single key, and the keys nothing types any more.
+function keyOverview(ov, current) {
+  ov.innerHTML = '';
+  const list = (btnData[dev.id] || []).filter(x => x.name.startsWith('key-'));
+  const own = x => 'key:' + x.name.slice(4);
+  const label = x => (buttonPlace(x.name) || [uiText(x.label)])[0];
+  const moved = list.filter(x => x.remapped.normal && x.normal !== own(x));
+  const typed = new Set(list.map(x => x.normal));
+  const lost = moved.filter(x => !typed.has(own(x)));
+  if (lost.length) ov.append(el('p', { className: 'st-warn', textContent: uiText('No key types these now: ') + lost.map(label).join(', ') }));
+  const cur = list.find(x => x.name === current), m = cur && /^key:([a-z0-9-]+)$/.exec(cur.normal || '');
+  const other = m && list.find(x => x.name === 'key-' + m[1] && x !== cur);
+  if (other && other.normal !== own(cur)) ov.append(el('div', { className: 'row' }, el('button', { className: 'ghost',
+    textContent: uiText`Swap: make ${label(other)} type ${label(cur)}`, onclick: () => assign(other.name, own(cur)) })));
+  ov.append(el('h3', { textContent: uiText('Remapped keys') }));
+  if (!moved.length) return ov.append(el('p', { className: 'hint', textContent: uiText('None yet.') }));
+  const rows = el('div', { className: 'remaps' });
+  moved.forEach(x => rows.append(el('div', { className: 'remap' + (x === cur ? ' on' : '') },
+    el('button', { className: 'link', textContent: label(x), onclick: () => select('btn:' + x.name) }),
+    el('span', { textContent: '→ ' + actionLabel(x.normal) }),
+    el('button', { className: 'ghost', textContent: '×', title: uiText('Put this key back'), ariaLabel: uiText('Put this key back') + ': ' + label(x),
+      onclick: () => assign(x.name, '') }))));
+  ov.append(rows);
 }
 
 async function loadMacros(d) {
@@ -3716,7 +3764,7 @@ async function assign(button, action, isUndo) {
     const skey = btnLayer === 'normal' ? button : button + '/hypershift';
     dev.profile.buttons = dev.profile.buttons || {};
     if (action) dev.profile.buttons[skey] = action; else delete dev.profile.buttons[skey];
-    if (!action) renderWork(); else refreshCell('btn:' + button);
+    if (!action) renderWork(); else { refreshCell('btn:' + button); if (keyOverviewDraw) keyOverviewDraw(); }
     const undo = !isUndo && prev ? () => { btnLayer = layer; assign(button, prev.remapped ? prev.action : '', true); } : null;
     toast(isUndo ? uiText('Undone') : action ? uiText('Saved to ') + dev.active : uiText`Restored what the ${holder()} stores`, false, undo);
   } catch (err) { toast(err.message, true); renderWork(); }
@@ -4003,6 +4051,32 @@ function renderSettings() {
     } catch (err) { toast(err instanceof SyntaxError ? uiText('That file isn’t a Secretarybird backup') : err.message, true); }
     e.target.value = '';
   } });
+  // A Synapse 4 export: the same import, then what was left out.
+  const synapseFile = el('input', { type: 'file', accept: '.synapse4', hidden: true, onchange: async e => {
+    const f = e.target.files[0]; if (!f) return;
+    try {
+      let data;
+      try { data = JSON.parse(await f.text()); } catch { throw new Error(uiText('That file isn’t a Synapse 4 export')); }
+      if (!Array.isArray(data.profiles) || data.devices) throw new Error(uiText('That file isn’t a Synapse 4 export'));
+      synapseDone(await api('/api/import', { data }));
+    } catch (err) { toast(err.message, true); }
+    e.target.value = '';
+  } });
+  const synapseDone = r => {
+    devices = r.state.devices; devices.forEach(d => { d.profile = d.profile || {}; d.profilesData = d.profilesData || {}; d.profilesData[d.active] = d.profile; });
+    listSeq = null;
+    dev = devices.find(d => dev && d.id === dev.id) || devices[0] || null;
+    synapseOut.textContent = (r.skipped || []).length ? uiText('Left out: ') + r.skipped.join('; ') : '';
+    synapseOut.hidden = !synapseOut.textContent;
+    toast(r.added ? uiText('Added ') + plural(r.added, 'profile') + uiText(' from Synapse for ') + r.device + uiText('. Pick one in the profile list.') : uiText('Nothing new to import'));
+  };
+  const synapsePc = el('button', { className: 'ghost', textContent: uiText('From this PC'), onclick: async () => {
+    synapsePc.disabled = true;
+    try { synapseDone(await api('/api/import-synapse-db', {})); } catch (err) { toast(err.message, true); }
+    synapsePc.disabled = false;
+  } });
+  // Below the row, full width: a list of left-out settings would squeeze the label column.
+  const synapseOut = el('small', { className: 'wide', hidden: true });
   const backup = group(uiText('Profiles and backup'),
     row(uiText('Back up profiles'), uiText('Every profile of every device in one file.'), el('button', { className: 'ghost', textContent: uiText('Save a backup'), onclick: async () => {
       try {
@@ -4014,6 +4088,8 @@ function renderSettings() {
     } })),
     row(uiText('Restore from a backup'), uiText('Adds the profiles in a backup file. Yours are kept; a clashing name gets “(imported)”.'), file,
       el('button', { className: 'ghost', textContent: uiText('Choose a file…'), onclick: () => file.click() })),
+    (() => { const r = row(uiText('Import from Synapse'), uiText('Adds your Razer Synapse 4 profiles: straight from Synapse on this PC (it can stay open), or from a .synapse4 file (Synapse’s profile menu → Export). DPI, polling, scroll wheel, brightness and button remaps come along; lighting effects and macros don’t yet. Your profiles are kept.'), synapseFile, synapsePc,
+      el('button', { className: 'ghost', textContent: uiText('Choose a file…'), onclick: () => synapseFile.click() })); r.append(synapseOut); return r; })(),
     row(uiText('Settings folder'), a.folder, el('button', { className: 'ghost', textContent: uiText('Open'), onclick: () => api('/api/open-folder', {}).catch(e => toast(e.message, true)) })));
 
   // Help

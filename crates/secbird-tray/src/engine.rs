@@ -547,6 +547,7 @@ impl Engine {
     /// to the program in front, else the active one.
     pub fn apply(&self, keys: &[String]) -> Vec<ApplyReport> {
         self.studio.borrow_mut().restart(keys);
+        self.update_soft_keys();
         let mut store = Self::store();
         self.devices
             .iter()
@@ -574,6 +575,22 @@ impl Engine {
                 },
             })
             .collect()
+    }
+
+    /// Give the keyboard hook the key remaps of every connected keyboard that is remapped in
+    /// software, from the profile it shows right now. None: the hook goes away.
+    pub fn update_soft_keys(&self) {
+        let mut table = std::collections::BTreeMap::new();
+        if let Ok(mut store) = Self::store() {
+            for dev in self.devices.iter().filter(|d| d.software_keys()) {
+                let p = store.for_device(dev);
+                let name = p.effective(self.foreground()).to_string();
+                if let Some(profile) = p.profiles.get(&name) {
+                    table.extend(secbird_core::softkeys::table(&profile.buttons));
+                }
+            }
+        }
+        crate::softkeys::set(table);
     }
 
     /// A wireless keyboard's receiver, by the device database: worth looking for a keyboard
