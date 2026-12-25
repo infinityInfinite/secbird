@@ -12,8 +12,7 @@
 </div>
 
 > [!NOTE]
-> Secretarybird is in beta and changes often. **Star** ⭐ and **Watch** 👀 the repo to hear when a
-> new release is out.
+> **Star** ⭐ and **Watch** 👀 the repo to hear when a new release is out.
 
 > [!WARNING]
 > **Only download Secretarybird from this repo's [Releases page](https://github.com/infinityInfinite/secbird/releases)
@@ -32,17 +31,26 @@ Synapse's background services, account, ads, pop-ups or restart prompts.
   online is a daily check for a new Secretarybird version, which you can turn off.
 - **Built for many devices:** one screen for all of them, and one click to put a color or effect on every device, in step.
 
-> **Beta.** We test on a Basilisk V3, and users have confirmed over fifteen more devices, from
-> Naga, Viper and DeathAdder mice to BlackWidow and Huntsman keyboards, a Tartarus keypad and a
-> BlackShark headset (see below). Other devices are
-> supported from public protocol facts and may not work yet. [Tell us how yours does](#help-us-support-your-device).
+**Over 35 Razer devices confirmed on real hardware**, from Naga, Viper, DeathAdder and Basilisk mice to
+BlackWidow, Huntsman and DeathStalker keyboards, Blade laptops, docks and BlackShark headsets.
+[See the list](#confirmed-on-real-hardware). The catalog covers over 210 models in all.
 
-### [⬇ Download for Windows](https://github.com/infinityInfinite/secbird/releases/latest) · [⬇ Download for Linux](#linux-command-line-beta)
+### [⬇ Download for Windows](https://github.com/infinityInfinite/secbird/releases/latest) · [⬇ Download for Linux](#linux-command-line)
 
 Free · Windows 10 and 11 · on the page that opens, click `Secretarybird-Setup-<version>.exe`.
-On Linux it's the command line, in beta: see [Linux](#linux-command-line-beta).
+On Linux it's the command line: see [Linux](#linux-command-line).
 
 ![RGB Studio: fire, ripples and an audio meter in layers on a keyboard](docs/studio.png)
+
+## New in 0.7
+
+- **Keyboard remapping on more keyboards.** Boards whose firmware doesn't take Razer's remap
+  commands, like the BlackWidow Chroma, are remapped by Secretarybird itself while the tray runs.
+- **Import from Synapse 4.** Bring your profiles over: DPI, polling rate, scroll wheel, brightness,
+  button and key remaps.
+- **On-board profile slots.** List, create, switch and delete the slots on a Naga V3 Pro or Basilisk V3.
+
+Everything else is in the [changelog](CHANGELOG.md).
 
 ## Beyond Synapse
 
@@ -83,7 +91,7 @@ and run `secbird-tray.exe`.
 **Updating:** run the newer installer; your settings are kept.
 **Uninstalling:** Windows Settings → Apps → Secretarybird. It asks whether to keep your profiles.
 
-### Linux (command line, beta)
+### Linux (command line)
 
 The `secbird` command line runs on Linux: DPI, polling rate, lighting and effects, button
 remaps, macros, profiles and reports, the same as on Windows. The tray and the editor are
@@ -157,6 +165,11 @@ one at a time. Bug reports from Linux are very welcome, with `secbird report` ou
   button back (also in the tray menu, which works from the keyboard), and the app won't let you
   remap away your last left click. Verified on the Basilisk V3, and by users on the Naga V2
   HyperSpeed's 12-button side grid and HyperShift. The Naga's 6-button plate is included too.
+- **Key remapping** (keyboards): click a key and pick what it does: another key, a shortcut, a media
+  key or nothing. Keyboards that take Razer's remap commands (Huntsman V3 Pro, BlackWidow V4 75%)
+  also get a HyperShift layer. On the others Secretarybird does the remap while the tray
+  runs; it then applies to every keyboard, and not in administrator windows unless the tray runs
+  as administrator. Some anti-cheat ignores it.
 - **Scroll wheel** (mice with a HyperScroll wheel, like the Naga V3 Pro and Basilisk V3 Pro):
   tactile, free-spin or precision tactile; which modes the wheel-mode button skips; scroll
   acceleration and Smart-Reel. Saved per profile. Checked by a user on a Naga V3 Pro.
@@ -186,9 +199,12 @@ one at a time. Bug reports from Linux are very welcome, with `secbird report` ou
 
 ## Moving from Synapse
 
-1. Close Synapse (tray icon → Exit). If both run, Synapse overwrites your settings, and
+1. Bring your profiles along: in the editor, **Settings → Import from Synapse** reads them from
+   Synapse 4 on this PC or from an exported `.synapse4` file. Lighting effects and macros don't
+   come along; the import lists what it left out.
+2. Close Synapse (tray icon → Exit). If both run, Synapse overwrites your settings, and
    Secretarybird warns you about that.
-2. Optional: turn off Razer's background services and startup entries with `secbird debloat`
+3. Optional: turn off Razer's background services and startup entries with `secbird debloat`
    (below), or uninstall Synapse completely. Your devices keep working: Secretarybird talks to
    them directly and doesn't need Razer's services.
 
@@ -226,6 +242,8 @@ secbird profile apps gaming cs2.exe   switch to a profile while a program is in 
 secbird button                  what each mouse button does
 secbird button side-forward key:ctrl+c   remap a button (add --hypershift for that layer)
 secbird button side-forward reset        back to what is saved in the mouse
+secbird key capslock key:esc    remap a keyboard key
+secbird import-synapse          bring profiles over from Synapse 4 (--dry-run shows them first)
 secbird export backup.json      save all profiles to a file
 secbird report                  read-only description of your hardware, for issues
 secbird --version
@@ -248,66 +266,83 @@ Drivers are never touched.
 Right-click the tray icon → **Make a device report…** (it copies the report and opens the form), or
 run `secbird report` and [open a device report](https://github.com/infinityInfinite/secbird/issues/new?template=device-report.yml),
 saying what works and what doesn't. The report only reads from your devices and shortens serial
-numbers. Reports are how devices move from "listed" to "verified".
+numbers. Reports are how devices get onto the confirmed list.
 
 Please send a report rather than a pull request that edits `devices.json`: the report shows every
 value the device answers with, so each entry can be checked against it before it ships.
 
-### Verified on real hardware
+### Confirmed on real hardware
 
 **Mice**
 - Basilisk V3 (ours)
-- Cobra, wired ([#1](https://github.com/infinityInfinite/secbird/issues/1))
-- Naga V2 Pro ([#4](https://github.com/infinityInfinite/secbird/issues/4), [#13](https://github.com/infinityInfinite/secbird/issues/13))
-- Naga V2 HyperSpeed, with side grid, battery and HyperShift ([#8](https://github.com/infinityInfinite/secbird/issues/8), [#11](https://github.com/infinityInfinite/secbird/issues/11))
-- Viper Ultimate, wired and wireless ([#14](https://github.com/infinityInfinite/secbird/issues/14))
-- DeathAdder V3 Pro, through a HyperPolling dongle ([#17](https://github.com/infinityInfinite/secbird/pull/17)) and on its own receiver ([#87](https://github.com/infinityInfinite/secbird/issues/87))
+- Basilisk V3 Pro, with underglow ([#57](https://github.com/infinityInfinite/secbird/issues/57))
+- Basilisk V3 35K, logo and scroll wheel lights ([#96](https://github.com/infinityInfinite/secbird/issues/96))
+- Basilisk V3 Pro 35K on the Mouse Dock Pro, with 8000 Hz polling and underglow ([#65](https://github.com/infinityInfinite/secbird/issues/65), [#96](https://github.com/infinityInfinite/secbird/issues/96))
+- Basilisk V4 HyperSpeed, wired and wireless; polling rate is set on the cable ([#105](https://github.com/infinityInfinite/secbird/issues/105))
+- Basilisk Ultimate ([#44](https://github.com/infinityInfinite/secbird/issues/44))
+- Cobra ([#1](https://github.com/infinityInfinite/secbird/issues/1))
+- DeathAdder V2 Pro, on the cable ([#51](https://github.com/infinityInfinite/secbird/issues/51))
+- DeathAdder V2 X HyperSpeed ([#63](https://github.com/infinityInfinite/secbird/issues/63))
+- DeathAdder V3 Pro, on its own receiver ([#87](https://github.com/infinityInfinite/secbird/issues/87)) and a HyperPolling dongle ([#17](https://github.com/infinityInfinite/secbird/pull/17))
 - DeathAdder V3 HyperSpeed ([#85](https://github.com/infinityInfinite/secbird/issues/85))
-- Basilisk V3 Pro 35K on the Mouse Dock Pro, with 8000 Hz polling ([#65](https://github.com/infinityInfinite/secbird/issues/65))
-- Naga V3 Pro on the Mouse Dock Pro, with the scroll wheel settings ([#62](https://github.com/infinityInfinite/secbird/pull/62))
+- Naga Pro ([#136](https://github.com/infinityInfinite/secbird/issues/136))
+- Naga V2 Pro, wired and wireless ([#4](https://github.com/infinityInfinite/secbird/issues/4), [#13](https://github.com/infinityInfinite/secbird/issues/13), [#109](https://github.com/infinityInfinite/secbird/issues/109), [#110](https://github.com/infinityInfinite/secbird/issues/110))
+- Naga V2 HyperSpeed, with side grid, battery and HyperShift ([#8](https://github.com/infinityInfinite/secbird/issues/8), [#11](https://github.com/infinityInfinite/secbird/issues/11))
+- Naga V3 Pro, on its own receiver ([#91](https://github.com/infinityInfinite/secbird/issues/91), [#102](https://github.com/infinityInfinite/secbird/issues/102)) and the Mouse Dock Pro ([#62](https://github.com/infinityInfinite/secbird/pull/62))
+- Pro Click V2 Vertical Edition ([#81](https://github.com/infinityInfinite/secbird/issues/81))
+- Viper Ultimate, wired and wireless ([#14](https://github.com/infinityInfinite/secbird/issues/14))
+- Viper V3 Pro ([#99](https://github.com/infinityInfinite/secbird/issues/99), [#118](https://github.com/infinityInfinite/secbird/pull/118))
 
-**Keyboards and keypads**
+**Keyboards**
 - BlackWidow 2019 ([#12](https://github.com/infinityInfinite/secbird/issues/12))
+- BlackWidow Chroma: lighting and Studio effects ([#101](https://github.com/infinityInfinite/secbird/issues/101))
+- BlackWidow Chroma V2: lighting and effects ([#49](https://github.com/infinityInfinite/secbird/issues/49))
+- BlackWidow V4 75% ([#38](https://github.com/infinityInfinite/secbird/issues/38))
 - BlackWidow V4 Low-Profile HyperSpeed, wireless and wired ([#28](https://github.com/infinityInfinite/secbird/pull/28), [#31](https://github.com/infinityInfinite/secbird/pull/31))
-- Cynosa V2
+- Cynosa V2 ([#14](https://github.com/infinityInfinite/secbird/issues/14))
+- DeathStalker V2 Pro ([#48](https://github.com/infinityInfinite/secbird/issues/48))
 - Huntsman Mini ([#85](https://github.com/infinityInfinite/secbird/issues/85))
 - Huntsman V2 Tenkeyless ([#88](https://github.com/infinityInfinite/secbird/issues/88))
-- Tartarus V2 ([#14](https://github.com/infinityInfinite/secbird/issues/14))
+- Huntsman V3 Pro, with key remapping and HyperShift ([#27](https://github.com/infinityInfinite/secbird/issues/27), [#45](https://github.com/infinityInfinite/secbird/issues/45))
+- Huntsman V3 HE TKL ([#50](https://github.com/infinityInfinite/secbird/issues/50))
+- Reclusa X Mini 65% ([#53](https://github.com/infinityInfinite/secbird/issues/53))
+
+**Keypads and laptops**
+- Tartarus V2: lighting; key remapping isn't in yet ([#14](https://github.com/infinityInfinite/secbird/issues/14), [#46](https://github.com/infinityInfinite/secbird/issues/46), [#111](https://github.com/infinityInfinite/secbird/issues/111))
+- Blade 14 (2021): keyboard lighting ([#34](https://github.com/infinityInfinite/secbird/issues/34))
+- Blade 15 Advanced (Early 2021): keyboard lighting ([#7](https://github.com/infinityInfinite/secbird/issues/7))
 
 **Headsets**
-- BlackShark V2 Pro (2020, `0528`), USB receiver with battery and wireless connection status.
-- BlackShark V3 Pro, by the contributor who wrote its support ([#18](https://github.com/infinityInfinite/secbird/pull/18))
+- BlackShark V2 Pro (2020, `0528`): battery and connection status ([#119](https://github.com/infinityInfinite/secbird/pull/119))
+- BlackShark V3 Pro ([#18](https://github.com/infinityInfinite/secbird/pull/18))
 
-**Accessories**
+**Docks**
 - Mouse Dock ([#14](https://github.com/infinityInfinite/secbird/issues/14))
+- Mouse Dock Pro, with its light and battery color ([#39](https://github.com/infinityInfinite/secbird/issues/39))
+- Mouse Dock V2 Pro: its light, and the mouse on it; buttons and macros through the dock don't work yet ([#61](https://github.com/infinityInfinite/secbird/issues/61), [#72](https://github.com/infinityInfinite/secbird/issues/72))
 
-### Reported working by users
+Users also tell us the Basilisk X HyperSpeed (2.4 GHz, [#10](https://github.com/infinityInfinite/secbird/issues/10)), Viper Mini ([#132](https://github.com/infinityInfinite/secbird/issues/132)), BlackWidow V3
+Mini HyperSpeed, Goliathus Chroma and Thunderbolt 4 Dock Chroma work.
 
-A user said it works, but there's no `secbird report` yet. One from them moves it to verified.
+### Mostly working
 
-- Basilisk X HyperSpeed, on the 2.4 GHz dongle ([#10](https://github.com/infinityInfinite/secbird/issues/10))
-- BlackWidow V3 Mini HyperSpeed
-- Goliathus Chroma
-- Thunderbolt 4 Dock Chroma
+- Basilisk V4 Pro: DPI, polling, buttons and all three lighting zones work; the scroll wheel settings are off for now ([#16](https://github.com/infinityInfinite/secbird/issues/16), [#54](https://github.com/infinityInfinite/secbird/issues/54), [#126](https://github.com/infinityInfinite/secbird/issues/126))
+- BlackWidow V4 Pro: works except the command dial, roller, and macro, side and media keys ([#42](https://github.com/infinityInfinite/secbird/issues/42), [#78](https://github.com/infinityInfinite/secbird/issues/78))
+- Huntsman V3 Pro TKL and Huntsman V2 Analog: work except actuation height and the other analog settings ([#86](https://github.com/infinityInfinite/secbird/issues/86), [#30](https://github.com/infinityInfinite/secbird/issues/30))
+- Naga Chroma: lighting and DPI work; its firmware doesn't take button remaps ([#66](https://github.com/infinityInfinite/secbird/issues/66))
+- Tartarus Pro: lighting and the profile light work; key remapping isn't in yet ([#60](https://github.com/infinityInfinite/secbird/issues/60))
 
-### Partly working
+### Also in the catalog
 
-- Basilisk V4 Pro on the Mouse Dock Pro: DPI, polling, sleep and most buttons work ([#16](https://github.com/infinityInfinite/secbird/issues/16))
-- Mouse Dock V2 Pro: the mouse on it and the dock's light work; buttons and macros through the dock don't yet ([#61](https://github.com/infinityInfinite/secbird/issues/61), [#72](https://github.com/infinityInfinite/secbird/issues/72))
-- Tartarus Pro: lighting and the profile light work; key remapping doesn't yet ([#60](https://github.com/infinityInfinite/secbird/issues/60))
-- Huntsman V3 Pro TKL and Huntsman V2 Analog: the basic settings work; actuation height and other analog settings aren't in yet ([#86](https://github.com/infinityInfinite/secbird/issues/86), [#30](https://github.com/infinityInfinite/secbird/issues/30))
-
-### Listed, waiting for reports
-
-About 260 more mice, keyboards, keypads, mousepads, laptops and accessories, including the
-Basilisk V4 Pro, Basilisk V4 HyperSpeed and the BlackShark V3 (non-Pro,
-[#15](https://github.com/infinityInfinite/secbird/issues/15)).
+The rest of the 210+ models: mice, keyboards, keypads, mousepads, laptops, accessories and
+the BlackShark V3 (non-Pro, [#15](https://github.com/infinityInfinite/secbird/issues/15)). They're set up from
+public protocol facts and are waiting for a first full confirmation. If yours is one, [tell us how it does](#help-us-support-your-device).
 
 ### Not supported yet
 
 - Kraken, BlackShark V2 HyperSpeed ([#85](https://github.com/infinityInfinite/secbird/issues/85))
   and BlackShark V2 Pro (2023, [#90](https://github.com/infinityInfinite/secbird/issues/90)).
-- Bluetooth connections: a first try is in, untested ([#10](https://github.com/infinityInfinite/secbird/issues/10))
+- Bluetooth connections: a first try is in, not confirmed yet ([#10](https://github.com/infinityInfinite/secbird/issues/10))
 - Laptop cooling pads
 - Chroma Addressable RGB Controller (shows up, but has no setup screen yet)
 
