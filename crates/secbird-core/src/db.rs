@@ -89,6 +89,9 @@ pub struct DeviceSpec {
     /// USB interface that answers Protocol 2.5 feature reports.
     #[serde(default)]
     pub interface: Option<i32>,
+    /// USB interface that owns the Windows microphone capture endpoint.
+    #[serde(default)]
+    pub windows_mic_interface: Option<u8>,
     /// Transaction id the device accepts. Probed when absent.
     #[serde(default, deserialize_with = "opt_hex_u8")]
     pub txid: Option<u8>,

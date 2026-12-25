@@ -70,6 +70,8 @@ pub struct Device {
     /// The tray editor reloads device state on every focus and after every change;
     /// without this each reload costs ~20 HID round trips.
     pub(crate) audio_cache: RefCell<Option<(crate::headset::Settings, BTreeMap<String, String>)>>,
+    /// Windows' THX service, where a headset's EQ lives in software (BlackShark V2 Pro 2020).
+    pub(crate) thx: Option<Box<dyn crate::thx::Backend>>,
     /// Whether its keys are remapped in software ([`Device::software_keys`]), once asked.
     pub(crate) soft_keys: Cell<Option<bool>>,
 }
@@ -211,6 +213,7 @@ impl Device {
 
     /// [`Device::send_only`] with another transaction id (see [`DOCK_TXID`]).
     pub(crate) fn send_only_as(&self, txid: u8, command: Command, size: u8, args: &[u8]) -> Result<()> {
+        self.check_blackshark_protocol()?;
         let req = Report::request(txid, command, size, args);
         let mut buf = [0u8; REPORT_LEN + 1];
         buf[1..].copy_from_slice(&req.0);
@@ -270,7 +273,7 @@ impl Device {
 
     fn check_blackshark_protocol(&self) -> Result<()> {
         if self.pid == crate::blackshark::PID {
-            return Err(Error::Unsupported("this headset uses its own battery status report".into()));
+            return Err(Error::Unsupported("this headset uses its own HID reports".into()));
         }
         Ok(())
     }
@@ -281,6 +284,24 @@ impl Device {
             return Err(Error::Unsupported("BlackShark V2 Pro (2020) status".into()));
         }
         crate::blackshark::read(self.transport.as_ref())
+    }
+
+    pub(crate) fn blackshark_auto_off(&self) -> Result<i16> {
+        crate::blackshark::auto_off_minutes(self.transport.as_ref())
+    }
+
+    pub(crate) fn set_blackshark_auto_off(&self, minutes: i16) -> Result<()> {
+        self.audio_cache.borrow_mut().take();
+        crate::blackshark::set_auto_off_minutes(self.transport.as_ref(), minutes)
+    }
+
+    pub(crate) fn blackshark_sidetone(&self) -> Result<i16> {
+        crate::blackshark::sidetone_percent(self.transport.as_ref())
+    }
+
+    pub(crate) fn set_blackshark_sidetone(&self, percent: i16) -> Result<()> {
+        self.audio_cache.borrow_mut().take();
+        crate::blackshark::set_sidetone_percent(self.transport.as_ref(), percent)
     }
 
     /// Stable identity of this physical device: `PID:SERIAL`, or just `PID` when the
@@ -584,7 +605,8 @@ pub fn open_interface(
             return None;
         }
         let hid = api.open_path(path).ok()?;
-        return Device::open(Box::new(hid), pid, interface, path.to_owned(), &[], spec);
+        let dev = Device::open(Box::new(hid), pid, interface, path.to_owned(), &[], spec)?;
+        return Some(Device { thx: crate::thx::for_headset(pid), ..dev });
     }
     let mut numbered: Vec<(u8, usize)> = crate::transport::feature_reports(api, path)
         .into_iter()
@@ -615,12 +637,12 @@ impl Device {
         // The receiver stays present while the headset is off. Read its radio status
         // when requested instead of dropping the device or probing it with Protocol 2.5.
         if pid == crate::blackshark::PID {
-            return Some(Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None), soft_keys: Cell::new(None) });
+            return Some(Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0, spec, audio_cache: RefCell::new(None), thx: None, soft_keys: Cell::new(None) });
         }
         if crate::headset::is_headset(pid) {
             // Headsets have no Protocol 2.5 serial; a battery read proves it answers, and
             // gives the device its key along the way.
-            let dev = Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None), soft_keys: Cell::new(None) };
+            let dev = Device { transport, pid, model: pid, serial: String::new(), interface, path, txid: 0x60, spec, audio_cache: RefCell::new(None), thx: None, soft_keys: Cell::new(None) };
             dev.headset_query(crate::headset::BATTERY).ok()?;
             return Some(dev);
         }
@@ -628,7 +650,7 @@ impl Device {
             transact(transport.as_ref(), t, cmd::SERIAL.get(), cmd::SERIAL_SIZE, &[], READ_RETRIES, false, &[]).ok().map(|r| (t, r))
         })?;
         let serial = parse_serial(reply.args());
-        Some(Device { transport, pid, model: pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None), soft_keys: Cell::new(None) })
+        Some(Device { transport, pid, model: pid, serial, interface, path, txid, spec, audio_cache: RefCell::new(None), thx: None, soft_keys: Cell::new(None) })
     }
 }
 

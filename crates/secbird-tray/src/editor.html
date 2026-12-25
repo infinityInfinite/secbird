@@ -649,6 +649,9 @@
     background: var(--accent); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--accent); transition: transform .1s ease-out; }
   .eq-band:hover .eq-knob, .eq-band.drag .eq-knob, .eq-band:focus-visible .eq-knob { transform: scale(1.25); }
   .eq-band.off .eq-knob { background: var(--bg); }
+  /* 31 bands: smaller knobs, and a band's value only while it is touched. */
+  .eq-bands.dense .eq-knob { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+  .eq-bands.dense .eq-band:not(:hover):not(.drag):not(:focus-visible) .eq-val { display: none; }
   .eq-val { position: absolute; left: 50%; transform: translate(-50%, -24px); font-size: 10.5px; font-weight: 650; color: var(--value);
     background: var(--bg); padding: 0 3px; border-radius: 4px; pointer-events: none; white-space: nowrap; }
   .eq-band.off:not(:hover):not(.drag):not(:focus-visible) .eq-val { color: var(--muted); font-weight: 500; }
@@ -1166,12 +1169,14 @@ function sections() {
     { key: 'fans', label: uiText('Fans') },
     { key: 'temps', label: uiText('Temperatures') },
   ].filter(Boolean) });
-  if (dev.kind === 'headset' && (Object.keys(dev.audio || {}).length || Object.keys(dev.audio_errors || {}).length)) {
+  if (dev.kind === 'headset' && (dev.windows_mic || Object.keys(dev.audio || {}).length || Object.keys(dev.audio_errors || {}).length)) {
     const has = (...names) => names.some(n => (dev.audio && dev.audio[n]) || (dev.audio_errors && dev.audio_errors[n]));
     s.push({ id: 'audio', name: uiText('Audio'), rows: [
       has('eq-0', 'eq-preset') && { key: 'audio:eq', label: uiText('Speaker EQ') },
-      has('mic-eq', 'mic-preset', 'mic-mute') && { key: 'audio:mic', label: uiText('Microphone') },
+      has('mic-eq', 'mic-preset', 'mic-mute', 'mic-gate') && { key: 'audio:mic', label: uiText('Microphone') },
+      dev.windows_mic && { key: 'audio:windows-mic', label: uiText('Windows microphone') },
       has('anc') && { key: 'audio:anc', label: uiText('Noise cancelling') },
+      has('bass-boost', 'dialog-enhance', 'thx-spatial') && { key: 'audio:thx', label: uiText('THX') },
       has('sidetone') && { key: 'audio:sidetone', label: uiText('Sidetone') },
       has('auto-off') && { key: 'audio:auto-off', label: uiText('Auto power-off') },
     ].filter(Boolean) });
@@ -1217,7 +1222,8 @@ function railSummary(s) {
     if (!sl) return uiText('When idle: ') + DIMMING[dev.dimming].toLowerCase();
     return sl.auto === false ? uiText('Never sleeps') : uiText('Sleeps after ') + sl.minutes + uiText(' min');
   }
-  if (s.id === 'audio') return uiText('EQ, mic, noise cancelling');
+  if (s.id === 'audio') return s.rows.length === 1 ? s.rows[0].label
+    : dev.windows_mic || dev.eq_slots ? s.rows.map(r => r.label).join(' · ') : uiText('EQ, mic, noise cancelling');
   if (s.id === 'perf') return powerText(dev.power) + ' · ' + uiText('beta');
   if (s.id === 'profile') { const a = p.apps || []; return a.length ? a.join(', ') : uiText('No games yet'); }
   if (s.id === 'device') return dev.firmware ? uiText('Firmware ') + dev.firmware : (KINDS[dev.kind] || uiText('Device'));
@@ -1688,6 +1694,10 @@ function cellView(key, name) {
     return [m.macros.length ? `${plural(m.macros.length, 'macro')} <small>· ${esc(uiText('every profile'))}</small>` : `<span class="unset">${esc(uiText('None yet'))}</span>`];
   }
   if (key === 'loading') return ['<span class="unset">…</span>'];
+  if (key === 'audio:windows-mic') {
+    const mic = dev.windows_mic;
+    return [mic.muted ? esc(uiText('Muted')) : mic.level + '%'];
+  }
   if (key.startsWith('audio:')) return [audioSummary(key.slice(6), active ? dev.audio || {} : p.audio || {})];
   if (key === 'apps') { const a = p.apps || []; return [a.length ? esc(a.join(', ')) : `<span class="unset">${esc(uiText('No games yet'))}</span>`]; }
   if (key === 'device') return [esc(dev.firmware ? uiText('Firmware ') + dev.firmware : KINDS[dev.kind] || uiText('Device'))];
@@ -1768,15 +1778,22 @@ function buildEditor(host, r) {
 const AUDIO_BANDS = ['31', '63', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'];
 const MIC_PRESETS = [[32, uiText('Default')], [33, uiText('Flat')], [34, uiText('Broadcast')], [35, uiText('Esports')]];
 const AUDIO_SLOTS = [uiText('Default'), uiText('Game'), uiText('Music'), uiText('Movie'), uiText('Esports 1'), uiText('Esports 2')];
+// Headsets whose EQ runs in Windows (THX) name their own modes and bands.
+const audioSlots = () => dev.eq_slots || AUDIO_SLOTS;
+const THX_SWITCHES = [['thx-spatial', uiText('THX Spatial Audio')], ['bass-boost', uiText('Bass boost')], ['dialog-enhance', uiText('Dialog enhancement')],
+  ['normalize', uiText('Sound normalization')]];
+const MIC_EFFECTS = [['mic-normalize', uiText('Volume normalization')], ['mic-noise', uiText('Noise reduction')], ['mic-clarity', uiText('Vocal clarity')]];
 const AUDIO_LABELS = { anc: uiText('Noise cancelling'), 'eq-preset': uiText('Active EQ slot'), 'mic-preset': uiText('Microphone preset'),
-  'mic-eq': uiText('Microphone EQ'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Microphone mute') };
+  'mic-eq': uiText('Microphone EQ'), 'bass-boost': uiText('Bass boost'), 'dialog-enhance': uiText('Dialog enhancement'),
+  'thx-spatial': uiText('THX Spatial Audio'), sidetone: uiText('Sidetone'), 'auto-off': uiText('Automatic power-off'), 'mic-mute': uiText('Microphone mute'),
+  normalize: uiText('Sound normalization'), 'mic-gate': uiText('Voice gate'), ...Object.fromEntries(MIC_EFFECTS) };
 const audioLabel = name => name !== 'eq-preset' && name.startsWith('eq-') ? uiText('Speaker EQ') : (AUDIO_LABELS[name] || name);
 const audioValue = name => dev.audio && dev.audio[name];
 const audioError = name => dev.audio_errors && dev.audio_errors[name];
 // What each headset tile says: the headset's own answer for the live profile, the saved
 // settings for the others.
 function eqCurve(bands) {
-  const pts = bands.slice(0, 10).map((v, i) => `${i * 6.6 + 1},${8 - v / 12 * 6.5}`).join(' ');
+  const pts = bands.map((v, i) => `${i * 59.4 / Math.max(1, bands.length - 1) + 1},${8 - v / 12 * 6.5}`).join(' ');
   return `<svg class="eqmini" viewBox="0 0 61.4 16" aria-hidden="true"><line x1="0" x2="61.4" y1="8" y2="8"/><polyline points="${pts}"/></svg>`;
 }
 function audioSummary(part, a) {
@@ -1785,17 +1802,24 @@ function audioSummary(part, a) {
     const slot = a['eq-preset'] ? a['eq-preset'][0] : null, bands = slot != null && a['eq-' + slot];
     if (slot == null) return unset(uiText('Not read'));
     const flat = bands && bands.every(v => !v);
-    return (bands ? eqCurve(bands) : '') + esc(AUDIO_SLOTS[slot]) + (flat ? uiText(' · flat') : '');
+    return (bands ? eqCurve(bands) : '') + esc(audioSlots()[slot]) + (flat ? uiText(' · flat') : '');
   }
   if (part === 'mic') {
     const preset = a['mic-preset'] && MIC_PRESETS.find(([v]) => v === a['mic-preset'][0]);
     const muted = a['mic-mute'] && a['mic-mute'][0];
-    return (preset ? esc(preset[1]) : unset(uiText('Custom'))) + (muted ? ' · ' + unset(uiText('muted')) : '');
+    // Without presets (THX), the curve itself.
+    const bands = !a['mic-preset'] && a['mic-eq'], flat = bands && bands.every(v => !v);
+    const shown = preset ? esc(preset[1]) : bands ? eqCurve(bands) + (flat ? uiText('Flat') : '') : unset(uiText('Custom'));
+    return shown + (a['mic-gate']?.[0] ? ' · ' + esc(uiText('Voice gate')) : '') + (muted ? ' · ' + unset(uiText('muted')) : '');
   }
   if (part === 'anc') {
     if (!a.anc) return unset(uiText('Not read'));
     const [mode, level] = a.anc;
     return mode === 0 ? '<span class="sw off"></span>' + uiText('Off') : (mode === 80 ? uiText('Ambient') : uiText('On')) + uiText(' · level ') + `<span class="num">${level}</span>`;
+  }
+  if (part === 'thx') {
+    const on = THX_SWITCHES.filter(([n]) => a[n] && a[n][0]).map(([, t]) => esc(t));
+    return THX_SWITCHES.some(([n]) => a[n]) ? (on.length ? on.join(' · ') : '<span class="sw off"></span>' + uiText('Off')) : unset(uiText('Not read'));
   }
   if (part === 'sidetone') return a.sidetone ? (a.sidetone[0] ? `<span class="num">${a.sidetone[0]}</span>%` : '<span class="sw off"></span>' + uiText('Off')) : unset(uiText('Not read'));
   if (part === 'auto-off') return a['auto-off'] ? (a['auto-off'][0] ? uiText`After ${`<span class="num">${a['auto-off'][0]}</span>`} min` : uiText('Never')) : unset(uiText('Not read'));
@@ -1813,7 +1837,8 @@ function audioEditor(host, part) {
       const r = await api('/api/audio', { name, values });
       Object.assign(dev, r.device);
       renderWork();
-      toast(uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
+      // THX settings live in Windows, not on the headset.
+      toast(dev.eq_slots && name !== 'sidetone' && name !== 'auto-off' ? uiText('Saved to ') + dev.active : uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
     } catch (e) { toast(e.message, true); renderWork(); }
   };
   const choices = (label, list, current, pick) => {
@@ -1829,12 +1854,23 @@ function audioEditor(host, part) {
     r.oninput = () => show(r.value); r.onchange = () => done(+r.value); show(value);
     return el('div', { className: 'row audio-control' }, r, out);
   };
-  // A 10-band equalizer like a mixing desk: each band is a fader (drag anywhere in its column,
+  // On/off settings; those read as [on, strength] get a strength slider while on.
+  const switches = list => list.forEach(([name, text]) => {
+    if (!audio[name]) { if (failed(name)) box.append(failed(name)); return; }
+    const [value, strength] = audio[name], id = 'thx-' + name;
+    const set = (on, level) => save(name, strength == null ? [on] : [on, level]);
+    const on = el('input', { type: 'checkbox', className: 'switch', id, checked: !!value, onchange: e => set(e.target.checked ? 1 : 0, strength) });
+    box.append(group(null, el('div', { className: 'row' }, on, el('label', { htmlFor: id, textContent: text })),
+      strength != null && value ? slider(text, 0, 100, strength, v => v + '%', v => set(1, v)) : ''));
+  });
+  // A 10-band (THX: 31-band) equalizer like a mixing desk: each band is a fader (drag anywhere in its column,
   // arrow keys when focused, double-click for 0 dB), with the curve drawn through the knobs.
   // Sent to the headset when you let go.
   const chart = (name, current, microphone) => {
     if (!current) return failed(name) || el('p', { className: 'audio-error', textContent: uiText('This setting is not available.') });
-    const vals = current.slice(0, 10).map(v => Math.max(-12, Math.min(12, v)));
+    const names = !microphone && dev.eq_bands && current.length === dev.eq_bands.length ? dev.eq_bands : AUDIO_BANDS;
+    const n = names.length, colW = 1000 / n;
+    const vals = current.slice(0, n).map(v => Math.max(-12, Math.min(12, v)));
     const sent = vals.join();
     const top = v => (12 - v) / 24 * 100; // % from the top of the plot
     const NS = 'http://www.w3.org/2000/svg';
@@ -1853,10 +1889,12 @@ function audioEditor(host, part) {
     [12, 6, 0, -6, -12].forEach(v => { const s = el('span', { textContent: (v > 0 ? '+' : '') + v }); s.style.top = top(v) + '%'; axis.append(s); });
     const bands = el('div', { className: 'eq-bands' });
     const freqs = el('div', { className: 'eq-freqs', ariaHidden: 'true' });
+    bands.style.gridTemplateColumns = freqs.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
+    if (n > 10) bands.classList.add('dense');
     const label = (microphone ? uiText('Microphone') : uiText('Speaker')) + ' EQ ';
     const knobs = vals.map((v, i) => {
       const knob = el('i', { className: 'eq-knob' }), out = el('b', { className: 'eq-val num' });
-      const band = el('div', { className: 'eq-band', tabIndex: 0, role: 'slider', ariaLabel: label + AUDIO_BANDS[i] + ' Hz',
+      const band = el('div', { className: 'eq-band', tabIndex: 0, role: 'slider', ariaLabel: label + names[i] + ' Hz',
         ariaValueMin: -12, ariaValueMax: 12, ariaOrientation: 'vertical' }, el('span', { className: 'eq-track' }), knob, out);
       const fromY = e => { const r = band.getBoundingClientRect(); return Math.round(12 - (e.clientY - r.top) / r.height * 24); };
       band.onpointerdown = e => { e.preventDefault(); band.focus(); band.setPointerCapture(e.pointerId); band.classList.add('drag'); set(i, fromY(e)); };
@@ -1869,22 +1907,23 @@ function audioEditor(host, part) {
         if (to == null) return;
         e.preventDefault(); set(i, to); clearTimeout(keyTimer); keyTimer = setTimeout(commit, 500);
       };
-      bands.append(band); freqs.append(el('span', { textContent: AUDIO_BANDS[i] }));
+      // 31 bands: one label per octave; every band's frequency is in its name.
+      bands.append(band); freqs.append(el('span', { textContent: n > 10 && i % 3 ? '' : names[i] }));
       return { band, knob, out };
     });
     let keyTimer;
     function set(i, v) { vals[i] = Math.max(-12, Math.min(12, v)); draw(); }
     function commit() { if (vals.join() !== sent) save(name, [...vals]); }
     function draw() {
-      const pts = vals.map((v, i) => [50 + i * 100, top(v)]);
+      const pts = vals.map((v, i) => [colW / 2 + i * colW, top(v)]);
       // A smooth line through every knob (Catmull-Rom as cubic Béziers).
       let d = `M${pts[0][0]},${pts[0][1]}`;
       for (let i = 0; i < pts.length - 1; i++) {
         const [p0, p1, p2, p3] = [pts[Math.max(0, i - 1)], pts[i], pts[i + 1], pts[Math.min(pts.length - 1, i + 2)]];
         d += ` C${p1[0] + (p2[0] - p0[0]) / 6},${p1[1] + (p2[1] - p0[1]) / 6} ${p2[0] - (p3[0] - p1[0]) / 6},${p2[1] - (p3[1] - p1[1]) / 6} ${p2[0]},${p2[1]}`;
       }
-      curve.setAttribute('d', `M0,${pts[0][1]} L` + d.slice(1) + ` L1000,${pts[9][1]}`);
-      area.setAttribute('d', `M0,50 L0,${pts[0][1]} L` + d.slice(1) + ` L1000,${pts[9][1]} L1000,50 Z`);
+      curve.setAttribute('d', `M0,${pts[0][1]} L` + d.slice(1) + ` L1000,${pts[n - 1][1]}`);
+      area.setAttribute('d', `M0,50 L0,${pts[0][1]} L` + d.slice(1) + ` L1000,${pts[n - 1][1]} L1000,50 Z`);
       knobs.forEach(({ band, knob, out }, i) => {
         const v = vals[i];
         knob.style.top = out.style.top = top(v) + '%';
@@ -1900,6 +1939,8 @@ function audioEditor(host, part) {
       [uiText('Footsteps'), [-4, -3, -2, 0, 1, 3, 5, 5, 3, 0]]];
     const shapes = el('div', { className: 'row eq-shapes', role: 'group', ariaLabel: uiText('Start from a shape') });
     if (microphone) { if (vals.some(v => v)) shapes.append(el('button', { className: 'link', textContent: uiText('Reset to flat'), onclick: () => save(name, vals.map(() => 0)) })); }
+    // THX keeps a default for each mode: an empty write puts it back.
+    else if (dev.eq_slots) shapes.append(el('button', { className: 'link', textContent: uiText('Reset to THX default'), onclick: () => save(name, []) }));
     else SHAPES.forEach(([t, v]) => shapes.append(el('button', { className: 'pill', textContent: t,
       ariaPressed: v.join() === sent, onclick: () => { if (v.join() !== sent) save(name, v); } })));
     return el('div', { className: 'eq' },
@@ -1910,20 +1951,55 @@ function audioEditor(host, part) {
 
   if (part === 'eq') {
     const playing = audio['eq-preset'] ? audio['eq-preset'][0] : null;
-    const editing = Math.min(5, Math.max(0, audioEditSlot ?? playing ?? 0));
+    const editing = Math.min(audioSlots().length - 1, Math.max(0, audioEditSlot ?? playing ?? 0));
     box.append(group(uiText('Slot'),
-      choices(uiText('Speaker EQ slot to edit'), AUDIO_SLOTS.map((t, i) => [i, t, i === playing ? uiText('Playing') : '']), editing,
+      choices(uiText('Speaker EQ slot to edit'), audioSlots().map((t, i) => [i, t, i === playing ? uiText('Playing') : '']), editing,
         i => { audioEditSlot = i; renderWork(); }),
       failed('eq-preset'),
       playing != null && editing !== playing
-        ? el('div', { className: 'row' }, el('button', { className: 'ghost', textContent: uiText`Play ${AUDIO_SLOTS[editing]} on the headset`, onclick: () => save('eq-preset', [editing]) }),
-          el('span', { className: 'note', textContent: uiText('Now playing: ') + AUDIO_SLOTS[playing] }))
+        ? el('div', { className: 'row' }, el('button', { className: 'ghost', textContent: uiText`Play ${audioSlots()[editing]} on the headset`, onclick: () => save('eq-preset', [editing]) }),
+          el('span', { className: 'note', textContent: uiText('Now playing: ') + audioSlots()[playing] }))
         : el('p', { className: 'note', textContent: uiText('The headset plays this slot.') })));
-    box.append(group(uiText`${AUDIO_SLOTS[editing]} equalizer`, chart('eq-' + editing, audioValue('eq-' + editing), false)));
+    box.append(group(uiText`${audioSlots()[editing]} equalizer`, chart('eq-' + editing, audioValue('eq-' + editing), false)));
+  } else if (part === 'windows-mic') {
+    const target = dev, mic = target.windows_mic;
+    const levelLabel = uiText('Input level');
+    const saveMic = async (change, control) => {
+      const inputs = box.querySelectorAll('input');
+      inputs.forEach(input => { input.disabled = true; });
+      try {
+        const r = await api('/api/windows-mic', { id: target.id, ...change });
+        target.windows_mic = r.windows_mic;
+      } catch (e) { toast(e.message, true); }
+      if (dev === target && sel === 'audio:windows-mic') {
+        renderWork();
+        $(control)?.focus({ preventScroll: true });
+      } else {
+        inputs.forEach(input => { input.disabled = false; });
+        if (dev === target) refreshCell('audio:windows-mic');
+      }
+    };
+    const level = slider(levelLabel, 0, 100, mic.level, v => v + '%',
+      v => saveMic({ mic_level: v }, 'windowsMicLevel'));
+    level.querySelector('input').id = 'windowsMicLevel';
+    const muted = el('input', { type: 'checkbox', className: 'switch', id: 'windowsMicMute', checked: mic.muted,
+      onchange: e => saveMic({ mic_muted: e.target.checked }, 'windowsMicMute') });
+    box.append(group(levelLabel, level), group(null,
+      el('div', { className: 'row' }, muted, el('label', { htmlFor: muted.id, textContent: uiText('Mute in Windows') })),
+      el('p', { className: 'note', textContent: uiText('Windows applies these settings to apps using this microphone. They apply across all Secbird profiles.') })));
   } else if (part === 'mic') {
     if (audio['mic-preset']) box.append(group(uiText('Preset'), choices(uiText('Microphone EQ preset'), MIC_PRESETS.map(([v, t]) => [v, t]), audio['mic-preset'][0], v => save('mic-preset', [v]))));
     else if (failed('mic-preset')) box.append(failed('mic-preset'));
+    if (audio['mic-gate']) {
+      const [enabled, stage] = audio['mic-gate'];
+      const on = el('input', { type: 'checkbox', className: 'switch', id: 'micGate', checked: !!enabled,
+        onchange: e => save('mic-gate', [e.target.checked ? 1 : 0, stage]) });
+      box.append(group(null, el('div', { className: 'row' }, on, el('label', { htmlFor: 'micGate', textContent: uiText('Voice gate') })),
+        enabled ? slider(uiText('Voice gate threshold'), 1, 5, stage, v => v + ' / 5', v => save('mic-gate', [1, v])) : null,
+        el('p', { className: 'note', textContent: uiText('A lower threshold lets quieter sounds through. A higher threshold blocks more background noise.') })));
+    } else if (failed('mic-gate')) box.append(failed('mic-gate'));
     box.append(group(uiText('Microphone equalizer'), chart('mic-eq', audioValue('mic-eq'), true)));
+    switches(MIC_EFFECTS);
     if (audio['mic-mute']) box.append(group(uiText('Mute'), el('div', { className: 'audio-readonly', role: 'status' },
       el('span', { className: 'sw' + (audio['mic-mute'][0] ? ' off' : '') }), audio['mic-mute'][0] ? uiText('Muted') : uiText('Not muted')),
       el('p', { className: 'note', textContent: uiText('Set by the switch on the headset; software can’t change it.') })));
@@ -1940,11 +2016,19 @@ function audioEditor(host, part) {
     if (!audio.sidetone) box.append(failed('sidetone'));
     else box.append(group(uiText('Level'), slider(uiText('Sidetone level'), 0, 100, audio.sidetone[0], v => v ? v + '%' : uiText('Off'), v => save('sidetone', [v])),
       el('p', { className: 'note', textContent: uiText('How much of your own voice you hear in the headset while you talk.') })));
+  } else if (part === 'thx') {
+    // Applied by Windows' THX audio effects on the headset's sound, not by the headset.
+    switches(THX_SWITCHES);
+    box.append(el('p', { className: 'note', textContent: uiText('Windows applies these with THX on the headset’s sound; Synapse isn’t needed.') }));
   } else if (part === 'auto-off') {
     if (!audio['auto-off']) box.append(failed('auto-off'));
-    else box.append(group(uiText('Turn off when idle'), choices(uiText('Automatic power-off'), [[0, uiText('Never')], [5, '5 min'], [15, '15 min'], [30, '30 min'], [45, '45 min'], [60, '60 min']],
-      audio['auto-off'][0], v => save('auto-off', [v])),
-      el('p', { className: 'note', textContent: uiText('The headset switches itself off after this long without sound.') })));
+    else {
+      const minutes = dev.auto_off_minutes || [0, 5, 15, 30, 45, 60];
+      const options = minutes.map(n => [n, n ? n + ' min' : uiText('Never')]);
+      box.append(group(uiText('Turn off when idle'), choices(uiText('Automatic power-off'), options,
+        audio['auto-off'][0], v => save('auto-off', [v])),
+        el('p', { className: 'note', textContent: uiText('The headset switches itself off after this long without sound.') })));
+    }
   }
   host.append(box);
 }

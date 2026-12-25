@@ -605,13 +605,24 @@ impl Profile {
         // Each setting is read once and only what differs is written back, so a profile
         // or program switch doesn't wear the headset's memory with identical values.
         if !self.audio.is_empty() {
-            let (current, _) = dev.audio_state();
-            for (name, values) in self.audio.iter().filter(|(n, _)| n.ends_with("preset"))
-                .chain(self.audio.iter().filter(|(n, _)| !n.ends_with("preset"))) {
+            let (mut current, errors) = dev.audio_state();
+            let off = crate::error::Error::HeadsetOff.to_string();
+            // THX spatial audio goes first too: it has EQs of its own.
+            let first = |n: &str| n.ends_with("preset") || n == "thx-spatial";
+            for (name, values) in self.audio.iter().filter(|(n, _)| first(n))
+                .chain(self.audio.iter().filter(|(n, _)| !first(n))) {
                 if current.get(name) == Some(values) {
                     continue;
                 }
+                if errors.get(name) == Some(&off) {
+                    push(format!("audio {name}"), Err(crate::error::Error::HeadsetOff));
+                    continue;
+                }
                 push(format!("audio {name}"), dev.audio_set(name, values));
+                // The other set of EQs plays now: what was read before says nothing about it.
+                if name == "thx-spatial" {
+                    current = dev.audio_state().0;
+                }
             }
         }
         out.extend(self.apply_buttons(dev));

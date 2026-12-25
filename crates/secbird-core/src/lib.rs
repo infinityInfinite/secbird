@@ -37,6 +37,7 @@ pub mod sim;
 pub mod studio;
 pub mod synapse;
 pub mod synapse_db;
+pub mod thx;
 pub mod transport;
 pub mod update;
 

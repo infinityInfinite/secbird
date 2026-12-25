@@ -175,7 +175,9 @@ one at a time. Bug reports from Linux are very welcome, with `secbird report` ou
   acceleration and Smart-Reel. Saved per profile. Checked by a user on a Naga V3 Pro.
 - **Headset** (BlackShark V3 Pro): battery, noise cancelling and ambient sound, six speaker EQ
   slots you drag band by band, microphone EQ and presets, sidetone and auto power-off, saved in
-  profiles like everything else.
+  profiles like everything else. From 0.7.1 the BlackShark V2 Pro (2020) gets sidetone, auto power-off and,
+  on Windows, 16 THX modes with a 31-band EQ each, spatial audio, bass boost, microphone EQ, noise
+  reduction and voice gate.
 - **Macros** stored on the device: keys, shortcuts, mouse buttons, wheel and delays, typed as steps
   or recorded in the editor. Play one from any button once, several times, while held, or as a
   toggle; it runs without Secretarybird open. Macros made in Synapse show up too. Verified on
@@ -313,7 +315,8 @@ value the device answers with, so each entry can be checked against it before it
 - Blade 15 Advanced (Early 2021): keyboard lighting ([#7](https://github.com/infinityInfinite/secbird/issues/7))
 
 **Headsets**
-- BlackShark V2 Pro (2020, `0528`): battery and connection status ([#119](https://github.com/infinityInfinite/secbird/pull/119))
+- BlackShark V2 Pro (2020, `0528`): battery; from 0.7.1 sidetone and auto power-off, and on Windows also its
+  EQ, THX effects and microphone settings, without Synapse ([#119](https://github.com/infinityInfinite/secbird/pull/119), [#130](https://github.com/infinityInfinite/secbird/pull/130), [#138](https://github.com/infinityInfinite/secbird/pull/138))
 - BlackShark V3 Pro ([#18](https://github.com/infinityInfinite/secbird/pull/18))
 
 **Docks**

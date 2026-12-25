@@ -162,7 +162,45 @@ fn decode_byte(raw: u8, eq: bool) -> i16 {
 }
 
 impl Device {
+    pub fn audio_settings(&self) -> Vec<(&'static str, &'static str, u8)> {
+        let own: &[_] = if self.pid == crate::blackshark::PID {
+            &[("auto-off", "auto power-off", 0x41), ("sidetone", "sidetone level", 0xB4)]
+        } else if is_headset(self.pid) {
+            SETTINGS
+        } else {
+            &[]
+        };
+        let thx = if self.thx.is_some() { crate::thx::SETTINGS } else { &[] };
+        own.iter().chain(thx).copied().collect()
+    }
+
+    /// The THX service, when it holds this setting.
+    fn thx_for(&self, name: &str) -> Option<&dyn crate::thx::Backend> {
+        self.thx.as_deref().filter(|_| crate::thx::SETTINGS.iter().any(|&(n, _, _)| n == name))
+    }
+
+    /// Whether the headset's EQ comes from Windows' THX service.
+    pub fn has_thx(&self) -> bool {
+        self.thx.is_some()
+    }
+
+    /// Hand the headset a THX service (simulated devices).
+    pub fn with_thx(mut self, thx: Box<dyn crate::thx::Backend>) -> Self {
+        self.thx = Some(thx);
+        self
+    }
+
     pub fn audio_read(&self, name: &str) -> Result<Vec<i16>> {
+        if let Some(thx) = self.thx_for(name) {
+            return crate::thx::read(thx, name);
+        }
+        if self.pid == crate::blackshark::PID {
+            return match name {
+                "auto-off" => self.blackshark_auto_off().map(|minutes| vec![minutes]),
+                "sidetone" => self.blackshark_sidetone().map(|percent| vec![percent]),
+                _ => Err(Error::Unsupported(format!("'{name}' on this headset"))),
+            };
+        }
         if name == "eq-preset" {
             // 13 reports the legacy EQ selector; Valkyrie selects the active slot in
             // its EQ order table instead (the same table Synapse reads).
@@ -187,6 +225,19 @@ impl Device {
     }
 
     pub fn audio_set(&self, name: &str, values: &[i16]) -> Result<()> {
+        if let Some(thx) = self.thx_for(name) {
+            self.audio_cache.borrow_mut().take();
+            return crate::thx::write(thx, name, values);
+        }
+        if self.pid == crate::blackshark::PID {
+            return match (name, values) {
+                ("auto-off", [minutes]) => self.set_blackshark_auto_off(*minutes),
+                ("auto-off", _) => Err(Error::InvalidArg("auto-off needs one value in minutes".into())),
+                ("sidetone", [percent]) => self.set_blackshark_sidetone(*percent),
+                ("sidetone", _) => Err(Error::InvalidArg("sidetone needs one level from 0 to 100".into())),
+                _ => Err(Error::Unsupported(format!("'{name}' on this headset"))),
+            };
+        }
         let (set, args) = encode(name, values)?;
         if name == "eq-preset" {
             let mut orders = Vec::new();
@@ -237,12 +288,16 @@ impl Device {
     pub fn audio_state(&self) -> (Settings, BTreeMap<String, String>) {
         let mut settings = Settings::new();
         let mut errors = BTreeMap::new();
-        if is_headset(self.pid) {
-            for name in ["anc", "eq-preset", "eq-0", "eq-1", "eq-2", "eq-3", "eq-4", "eq-5",
-                "mic-preset", "mic-eq", "sidetone", "mic-mute", "auto-off"] {
-                match self.audio_read(name) {
-                    Ok(value) => { settings.insert(name.into(), value); }
-                    Err(e) => { errors.insert(name.into(), e.to_string()); }
+        let mut off = false;
+        for (name, _, _) in self.audio_settings() {
+            // Each read of a headset that is off waits half a second: one is enough. What the
+            // THX service holds is still there.
+            let read = if off && self.thx_for(name).is_none() { Err(Error::HeadsetOff) } else { self.audio_read(name) };
+            match read {
+                Ok(value) => { settings.insert(name.into(), value); }
+                Err(e) => {
+                    off |= matches!(e, Error::HeadsetOff);
+                    errors.insert(name.into(), e.to_string());
                 }
             }
         }
@@ -256,7 +311,11 @@ impl Device {
             return cached;
         }
         let fresh = self.audio_state();
-        *self.audio_cache.borrow_mut() = Some(fresh.clone());
+        // A headset that is off can be switched on at any moment: ask again next time.
+        let off = Error::HeadsetOff.to_string();
+        if !fresh.1.values().any(|e| *e == off) {
+            *self.audio_cache.borrow_mut() = Some(fresh.clone());
+        }
         fresh
     }
 }

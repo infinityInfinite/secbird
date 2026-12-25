@@ -7,6 +7,8 @@ pub enum Error {
     Device { cmd: Command, status: Status },
     /// The device stayed busy or echoed a different command.
     NoReply(Command),
+    /// The receiver answers, but its wireless headset is switched off or out of range.
+    HeadsetOff,
     NotFound(String),
     Unsupported(String),
     InvalidArg(String),
@@ -25,6 +27,7 @@ impl std::fmt::Display for Error {
             Error::Hid(e) => write!(f, "HID error: {e}"),
             Error::Device { cmd, status } => write!(f, "device rejected {cmd}: {status:?}"),
             Error::NoReply(cmd) => write!(f, "no valid reply to {cmd}"),
+            Error::HeadsetOff => write!(f, "the headset is switched off or out of range"),
             Error::NotFound(s) => write!(f, "not found: {s}"),
             Error::Unsupported(s) => write!(f, "unsupported: {s}"),
             Error::InvalidArg(s) => write!(f, "invalid argument: {s}"),

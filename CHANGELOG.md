@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unreleased]
+
+### Added
+
+- BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes)
+  and read the setting back from the headset. A 15-minute idle shutdown was verified on Windows.
+- BlackShark V2 Pro (2020, `0528`): sidetone (hearing your own microphone), 0 (off) to 100 in the
+  editor, `secbird audio sidetone` and the device report. The headset has 46 steps, so a level
+  snaps to the nearest one and the confirmed value is saved. Verified on hardware (firmware 1.00.13).
+- BlackShark V2 Pro (2020, `0528`), Windows: speaker EQ without Synapse. This headset has no EQ
+  in its firmware; Windows applies it through the THX Spatial Audio service its driver installs,
+  and Secretarybird drives that service's COM interface: the 16 THX modes and each mode's 31-band
+  EQ, reset to THX's default with the editor's button or `secbird audio eq-N reset`. Every write
+  is read back from the service; verified on hardware with Synapse not installed.
+- BlackShark V2 Pro (2020, `0528`), Windows: a THX tile with THX spatial audio, bass boost,
+  dialog enhancement and sound normalization (volume leveling, with a strength from 0 to 100).
+  Each is read back from the THX service; verified on hardware.
+- BlackShark V2 Pro (2020, `0528`), Windows: the 10-band microphone EQ, and the microphone's
+  volume normalization, noise reduction and vocal clarity, each with a strength. Read back from
+  the THX service on hardware. The effects were also confirmed in listening tests on a working
+  microphone. The microphone EQ bypass polarity was corrected after independent frequency
+  measurements matched the -12 dB cut only with the bypass set to 0.
+- BlackShark V2 Pro (2020, `0528`), Windows: microphone voice gate with five threshold levels
+  through the THX service. All five levels were independently read back on the physical headset,
+  and the gate's effect on recorded speech was verified without Synapse.
+- BlackShark V2 Pro (2020, `0528`): adjust the Windows microphone input level and software mute
+  in the editor. The settings apply across all profiles and use the receiver's capture endpoint.
+  (All of the above: #121, #127-#130, #137, #138, thanks ZipitoOverkill and Luis-Munu.)
+
 ## [0.7.0] - 2026-12-23
 
 ### Added

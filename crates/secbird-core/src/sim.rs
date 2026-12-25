@@ -987,7 +987,7 @@ pub fn from_env() -> Vec<Device> {
 /// One [`PRESETS`] device, opened as discovery would open the hardware.
 pub fn open_preset(name: &str, db: &crate::db::Db) -> Option<Device> {
     if name == "blackshark-v2-pro" {
-        return open_blackshark(db, Some((0x01, 80)));
+        return open_blackshark(db, Some((0x01, 80))).map(|dev| dev.with_thx(Box::<crate::thx::sim::Service>::default()));
     }
     if name == "headset" {
         let path = CString::new("sim:headset").expect("no NUL");
@@ -1011,25 +1011,73 @@ pub const PRESETS: [&str; 25] = [
 
 fn open_blackshark(db: &crate::db::Db, power: Option<(u8, u8)>) -> Option<Device> {
     let pid = crate::blackshark::PID;
-    Device::open(Box::new(BlackSharkSim { power }), pid, crate::blackshark::INTERFACE,
+    let sim = BlackSharkSim { power, settings: Mutex::new((false, 900)), auto_off_reply: Mutex::new(false),
+        sidetone: Mutex::new(-64), sidetone_reply: Mutex::new(false) };
+    Device::open(Box::new(sim), pid, crate::blackshark::INTERFACE,
         c"sim:blackshark-v2-pro".into(), &[], db.get(pid).cloned())
 }
 
 struct BlackSharkSim {
     power: Option<(u8, u8)>,
+    settings: Mutex<(bool, u16)>,
+    auto_off_reply: Mutex<bool>,
+    /// Signed sidetone byte, -64 (off) to -18, as read on a real 0528.
+    sidetone: Mutex<i8>,
+    sidetone_reply: Mutex<bool>,
 }
 
 impl Transport for BlackSharkSim {
     fn send_feature_report(&self, data: &[u8]) -> Result<()> {
-        // The hardware-verified GET is the only command this receiver accepts here.
-        let query = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 5];
+        // Accept only the captured feature reports, including the zero padding.
+        let battery = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 5];
+        let auto_off_read = [0xFF, 0x0A, 0, 0xFD, 4, 0x12, 0xF1, 2, 0x41];
+        let auto_off_write = [0xFF, 0x0A, 0, 0xFF, 4, 0x12, 0xF1, 5, 0x41];
+        let sidetone_read = [0xFF, 0x0A, 0, 0xFD, 4, 0, 0xF1, 5, 0x81, 0x60, 0xB4, 1];
+        let sidetone_write = [0xFF, 0x0A, 0, 0xFF, 4, 0x0E, 0xF1, 5, 1, 4, 0];
         assert_eq!(data.len(), 64);
-        assert!(data.starts_with(&query) && data[query.len()..].iter().all(|&b| b == 0));
+        *self.sidetone_reply.lock().unwrap() = false;
+        if data.starts_with(&auto_off_write) {
+            assert!(data[9] <= 1 && data[12..].iter().all(|&b| b == 0));
+            assert!(self.power.is_some(), "writes need a live headset reply before sending");
+            let seconds = u16::from_le_bytes([data[10], data[11]]);
+            let mut settings = self.settings.lock().unwrap();
+            if data[9] == 0 {
+                assert_eq!(seconds, settings.1, "disabling preserves the stored timeout");
+            } else {
+                assert!([900, 1800, 3600].contains(&seconds));
+            }
+            *settings = (data[9] == 1, seconds);
+        } else if data.starts_with(&sidetone_write) {
+            let raw = data[11] as i8;
+            assert!((-64..=-18).contains(&raw) && data[12..].iter().all(|&b| b == 0));
+            assert!(self.power.is_some(), "writes need a live headset");
+            *self.sidetone.lock().unwrap() = raw;
+        } else if data.starts_with(&sidetone_read) {
+            assert!(data[12..].iter().all(|&b| b == 0));
+            *self.sidetone_reply.lock().unwrap() = true;
+            *self.auto_off_reply.lock().unwrap() = false;
+        } else {
+            assert!((data.starts_with(&battery) || data.starts_with(&auto_off_read))
+                && data[9..].iter().all(|&b| b == 0));
+            *self.auto_off_reply.lock().unwrap() = data.starts_with(&auto_off_read);
+        }
         Ok(())
     }
 
     fn get_feature_report(&self, data: &mut [u8]) -> Result<usize> {
         assert_eq!((data.len(), data[0]), (64, 0xFF));
+        if *self.sidetone_reply.lock().unwrap() && self.power.is_some() {
+            data[..11].copy_from_slice(&[0xFF, 0x0C, 5, 0xFE, 0, 4, 0x1F, 5, 0x81, 0x60, 0xB4]);
+            data[11] = *self.sidetone.lock().unwrap() as u8;
+            return Ok(data.len());
+        }
+        if *self.auto_off_reply.lock().unwrap() && self.power.is_some() {
+            let (enabled, seconds) = *self.settings.lock().unwrap();
+            data[..9].copy_from_slice(&[0xFF, 0x0C, 5, 0xFE, 0x12, 4, 0x1F, 5, 0x41]);
+            data[9] = u8::from(enabled);
+            data[10..12].copy_from_slice(&seconds.to_le_bytes());
+            return Ok(data.len());
+        }
         // The offline reply retains the old payload. The status header is the only difference.
         let mut reply = [0xFF, 0x0F, 5, 0xFE, 0x12, 4, 0x1F, 8, 5, 3, 5, 0x09, 0x0F, 0x18, 80];
         if let Some((state, level)) = self.power {
@@ -1389,9 +1437,12 @@ mod tests {
         assert!(off.audio_read("mic-mute").is_err());
         assert!(off.transact_as(0xFF, crate::commands::SERIAL.get(), 0, &[]).is_err());
         let report = crate::report::probe(&off, true);
-        assert_eq!(report.probes.len(), 1);
+        assert_eq!(report.probes.len(), 3);
         assert_eq!(report.probes[0].status, "disconnected");
         assert!(report.probes[0].reply.is_empty());
+        assert_eq!(report.probes[1].status, "headset disconnected");
+        assert!(off.audio_read("auto-off").is_err());
+        assert!(off.audio_set("auto-off", &[15]).is_err());
     }
 
     #[test]
@@ -1401,7 +1452,7 @@ mod tests {
         let charging = open_blackshark(&db, Some((0x09, 80))).unwrap();
         assert!(charging.charging().unwrap());
         let report = crate::report::probe(&charging, true);
-        assert_eq!(report.probes.len(), 1);
+        assert_eq!(report.probes.len(), 3);
         assert_eq!(report.probes[0].reply, "charging");
         assert_eq!(charging.battery().unwrap(), None);
 
@@ -1416,6 +1467,93 @@ mod tests {
         assert_eq!(status.charge, None);
         assert_eq!(status.battery, Some(80));
         assert!(unknown.charging().is_err());
+    }
+
+    #[test]
+    fn blackshark_v2_pro_auto_off_reads_writes_and_refreshes_the_editor_cache() {
+        let db = crate::db::Db::builtin().unwrap();
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert_eq!(dev.audio_cached().0["auto-off"], vec![0]);
+        assert!(dev.audio_set("auto-off", &[45]).is_err());
+        for minutes in [15, 30, 60, 0] {
+            dev.audio_set("auto-off", &[minutes]).unwrap();
+            assert_eq!(dev.audio_cached().0["auto-off"], vec![minutes]);
+        }
+        let report = crate::report::probe(&dev, true);
+        assert_eq!(report.probes[1].reply, "off");
+    }
+
+    #[test]
+    fn blackshark_v2_pro_sidetone_snaps_to_its_46_steps_and_round_trips() {
+        let db = crate::db::Db::builtin().unwrap();
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert_eq!(dev.audio_cached().0["sidetone"], vec![0]);
+        assert!(dev.audio_set("sidetone", &[101]).is_err());
+        assert!(dev.audio_set("sidetone", &[-1]).is_err());
+        for percent in [100, 50, 1, 0] {
+            dev.audio_set("sidetone", &[percent]).unwrap();
+            let confirmed = dev.audio_cached().0["sidetone"][0];
+            assert!((confirmed - percent).abs() <= 1, "{percent} read back as {confirmed}");
+            // What was read back writes the same step again, so re-applying a profile is a no-op.
+            dev.audio_set("sidetone", &[confirmed]).unwrap();
+            assert_eq!(dev.audio_read("sidetone").unwrap(), vec![confirmed]);
+        }
+        assert_eq!(crate::report::probe(&dev, true).probes[2].reply, "off");
+        let off = open_blackshark(&db, None).unwrap();
+        assert!(off.audio_read("sidetone").is_err());
+        assert!(off.audio_set("sidetone", &[50]).is_err());
+    }
+
+    #[test]
+    fn a_profile_that_switches_thx_spatial_audio_sets_the_eq_that_plays_after_it() {
+        let db = crate::db::Db::builtin().unwrap();
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        let (wanted, other) = (vec![2i16; 31], vec![-4i16; 31]);
+        dev.audio_set("eq-0", &other).unwrap();
+        dev.audio_set("thx-spatial", &[1]).unwrap();
+        dev.audio_set("eq-0", &wanted).unwrap();
+        // Spatial on already plays `wanted`; the profile wants it with spatial off.
+        let mut profile = crate::profile::Profile::default();
+        profile.audio.insert("thx-spatial".into(), vec![0]);
+        profile.audio.insert("eq-0".into(), wanted.clone());
+        assert!(profile.apply(&dev).iter().all(|a| a.result.is_ok()));
+        assert_eq!(dev.audio_read("eq-0").unwrap(), wanted);
+    }
+
+    #[test]
+    fn a_blackshark_that_is_off_is_asked_once_and_not_remembered_as_broken() {
+        let db = crate::db::Db::builtin().unwrap();
+        let off = open_blackshark(&db, None).unwrap();
+        let mut profile = crate::profile::Profile::default();
+        profile.audio.insert("auto-off".into(), vec![15]);
+        profile.audio.insert("sidetone".into(), vec![50]);
+        let start = std::time::Instant::now();
+        let results = profile.apply(&off);
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|a| matches!(a.result, Err(crate::Error::HeadsetOff))));
+        assert!(start.elapsed() < std::time::Duration::from_millis(1000), "one read's wait, not four");
+        assert_eq!(off.audio_cached().1.len(), 2);
+        assert!(off.audio_cache.borrow().is_none(), "asked again once it may be on");
+    }
+
+    #[test]
+    fn blackshark_v2_pro_eq_comes_from_the_thx_service() {
+        let db = crate::db::Db::builtin().unwrap();
+        assert!(!open_preset("headset", &db).unwrap().has_thx(), "the V3 Pro's EQ is its own");
+        let dev = open_preset("blackshark-v2-pro", &db).unwrap();
+        assert!(dev.has_thx());
+        let names: Vec<_> = dev.audio_settings().iter().map(|&(name, _, _)| name).collect();
+        assert_eq!(names[..4], ["auto-off", "sidetone", "thx-spatial", "eq-preset"]);
+        let music: Vec<i16> = vec![3; 31];
+        dev.audio_set("eq-3", &music).unwrap();
+        dev.audio_set("bass-boost", &[1]).unwrap();
+        let (settings, errors) = dev.audio_cached();
+        // A fresh service has nothing saved for Custom, and THX's configuration no default.
+        assert_eq!(errors.keys().collect::<Vec<_>>(), ["eq-6"], "{errors:?}");
+        assert_eq!((&settings["eq-3"], &settings["eq-preset"], &settings["bass-boost"]), (&music, &vec![0], &vec![1]));
+        let report = crate::report::probe(&dev, true);
+        assert_eq!(report.probes.len(), 3 + crate::thx::SETTINGS.len());
+        assert_eq!((report.probes[3].name, report.probes[3].command.as_str()), ("THX spatial audio", "THX COM:04 GET"));
     }
 
     #[test]

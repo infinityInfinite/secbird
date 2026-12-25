@@ -6,7 +6,7 @@
 //! - include the per-session token (page: `?t=` query, API: `X-Secbird-Token` header;
 //!   a custom header also forces a CORS preflight, which we never grant).
 
-use crate::engine::Engine;
+use crate::{engine::Engine, mic};
 use secbird_core::studio::{KeyPos, Scene};
 use secbird_core::{actions, config_dir, Device, Error, Kind, Rgb, Store};
 use serde::Deserialize;
@@ -283,6 +283,8 @@ struct Body {
     /// Headset settings: the setting name and its new values.
     #[serde(default)]
     values: Vec<i16>,
+    mic_level: Option<u8>,
+    mic_muted: Option<bool>,
     #[serde(default)]
     keys: Vec<String>,
     /// Finding a keyboard's layout: the `[row, col]` light to show; none puts the profile back.
@@ -486,6 +488,14 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
             .iter()
             .find(|d| d.key() == target || format!("{:04X}", d.model) == target)
             .ok_or_else(|| Error::NotFound(format!("device {target}")))?;
+        if path == "/api/windows-mic" {
+            let change = match (b.mic_level, b.mic_muted) {
+                (Some(level), None) => mic::Change::Level(level),
+                (None, Some(muted)) => mic::Change::Mute(muted),
+                _ => return Err(Error::InvalidArg("Choose one microphone setting to change.".into())),
+            };
+            return mic::set(dev, change).map(|state| json!({ "windows_mic": state }));
+        }
         let mut store = Store::load(&config_dir().join("profiles.json"))?;
         match path {
             "/api/lighting-control" => {
@@ -958,6 +968,7 @@ fn device_json(dev: &Device) -> Value {
     // Headset settings are read once and then served from memory; anything else here
     // already costs a single round trip at most.
     let (audio, audio_errors) = dev.audio_cached();
+    let thx = dev.has_thx();
     let (battery, wireless_status, charge_status) = if dev.pid == secbird_core::blackshark::PID {
         match dev.blackshark_status() {
             Ok(status) => (
@@ -1049,6 +1060,11 @@ fn device_json(dev: &Device) -> Value {
         "profilesData": profiles_data,
         "audio": audio,
         "audio_errors": audio_errors,
+        "windows_mic": mic::state(dev),
+        "auto_off_minutes": (dev.pid == secbird_core::blackshark::PID).then_some(secbird_core::blackshark::AUTO_OFF_MINUTES),
+        // THX headsets: the service's mode names and its 31 EQ bands.
+        "eq_slots": thx.then(|| secbird_core::thx::MODES.map(|(label, _)| label)),
+        "eq_bands": thx.then_some(secbird_core::thx::FREQUENCIES),
     })
 }
 

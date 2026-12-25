@@ -87,7 +87,7 @@ fn asleep(wireless: bool, timeouts: &[bool]) -> bool {
 }
 
 fn is_timeout(e: &secbird_core::Error) -> bool {
-    matches!(e, secbird_core::Error::Device { status: secbird_core::proto::Status::Timeout, .. } | secbird_core::Error::NoReply(_))
+    matches!(e, secbird_core::Error::Device { status: secbird_core::proto::Status::Timeout, .. } | secbird_core::Error::NoReply(_) | secbird_core::Error::HeadsetOff)
 }
 
 impl Engine {

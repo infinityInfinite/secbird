@@ -6,5 +6,9 @@ documented by the OpenRazer project (https://github.com/openrazer/openrazer,
 GPL-2.0), checkout 477f4d6 from 2026-10-05. The facts were extracted with
 tools/restate_openrazer.py; no OpenRazer code is included or executed.
 
+The BlackShark V2 Pro (2020) sidetone register in crates/secbird-core/src/blackshark.rs
+restates a protocol fact documented by OpenSynapse (https://github.com/A1mAssist/OpenSynapse,
+AGPL-3.0) and checked on the hardware; no OpenSynapse code is included.
+
 Razer, Synapse, Chroma and product names are trademarks of Razer Inc. Secretarybird
 is an independent project and is not affiliated with or endorsed by Razer.
