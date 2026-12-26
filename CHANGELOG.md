@@ -4,8 +4,8 @@
 
 ### Added
 
-- BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes)
-  and read the setting back from the headset. A 15-minute idle shutdown was verified on Windows.
+- BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes,
+  or a custom time from 5 to 240) and read the setting back from the headset. A 15-minute idle shutdown was verified on Windows.
 - BlackShark V2 Pro (2020, `0528`): sidetone (hearing your own microphone), 0 (off) to 100 in the
   editor, `secbird audio sidetone` and the device report. The headset has 46 steps, so a level
   snaps to the nearest one and the confirmed value is saved. Verified on hardware (firmware 1.00.13).

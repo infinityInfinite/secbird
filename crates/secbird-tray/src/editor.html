@@ -649,8 +649,16 @@
     background: var(--accent); border: 2px solid var(--bg); box-shadow: 0 0 0 1px var(--accent); transition: transform .1s ease-out; }
   .eq-band:hover .eq-knob, .eq-band.drag .eq-knob, .eq-band:focus-visible .eq-knob { transform: scale(1.25); }
   .eq-band.off .eq-knob { background: var(--bg); }
-  /* 31 bands: smaller knobs, and a band's value only while it is touched. */
-  .eq-bands.dense .eq-knob { width: 10px; height: 10px; margin: -5px 0 0 -5px; }
+  /* 31 bands: only the curve at rest. Dots while the chart is in use, a full knob on the touched band. */
+  .eq-bands.dense .eq-track { display: none; }
+  .eq-bands.dense .eq-band:not(:hover):not(.drag):not(:focus-visible) .eq-knob { width: 5px; height: 5px; margin: -2.5px 0 0 -2.5px;
+    border: 0; box-shadow: none; background: var(--accent); opacity: 0; }
+  .eq-bands.dense:is(:hover, :focus-within) .eq-band .eq-knob { opacity: 1 !important; }
+  @media (hover: none) { .eq-bands.dense .eq-band .eq-knob { opacity: 1 !important; } }
+  .eq-bands.dense .eq-band:is(:hover, .drag, :focus-visible) { z-index: 1; }
+  .eq-freqs.dense span { display: flex; justify-content: center; white-space: nowrap; }
+  .eq-bands.dense .eq-band:nth-child(-n+3) .eq-val { left: 0; transform: translate(0, -24px); }
+  .eq-bands.dense .eq-band:nth-last-child(-n+3) .eq-val { left: auto; right: 0; transform: translate(0, -24px); }
   .eq-bands.dense .eq-band:not(:hover):not(.drag):not(:focus-visible) .eq-val { display: none; }
   .eq-val { position: absolute; left: 50%; transform: translate(-50%, -24px); font-size: 10.5px; font-weight: 650; color: var(--value);
     background: var(--bg); padding: 0 3px; border-radius: 4px; pointer-events: none; white-space: nowrap; }
@@ -658,6 +666,8 @@
   .eq-freqs { display: grid; grid-template-columns: repeat(10, minmax(0, 1fr)); text-align: center; font-size: 10.5px; color: var(--muted); padding-top: 6px; font-variant-numeric: tabular-nums; }
   .eq-shapes { gap: 6px; flex-wrap: wrap; }
   .eq-shapes .pill { padding: 4px 10px; font-size: 12px; }
+  .pick .pill[aria-pressed=true] { background: var(--fill); border-color: var(--accent); color: var(--on-accent); font-weight: 600; }
+  .pick .playing::before { content: ''; display: inline-block; width: 6px; height: 6px; margin-right: 6px; border-radius: 50%; background: currentColor; vertical-align: 1px; }
   .audio-tiles { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
   .audio-tiles .tile { min-height: 46px; padding: 8px 10px; }
   .audio-tiles .tile .tv { font-size: 11px; }
@@ -1841,7 +1851,11 @@ function audioEditor(host, part) {
       toast(dev.eq_slots && name !== 'sidetone' && name !== 'auto-off' ? uiText('Saved to ') + dev.active : uiText`${audioLabel(name)} saved on the headset · profile ${dev.active}`);
     } catch (e) { toast(e.message, true); renderWork(); }
   };
-  const choices = (label, list, current, pick) => {
+  // One-line pills, or tiles when an option needs a description. `playing` gets a dot.
+  const choices = (label, list, current, pick, playing) => {
+    if (!list.some(([, , sub]) => sub)) return el('div', { className: 'row eq-shapes pick', role: 'group', ariaLabel: label },
+      ...list.map(([v, text]) => el('button', { className: 'pill' + (v === playing ? ' playing' : ''), textContent: text,
+        title: v === playing ? uiText('Playing') : '', ariaPressed: v === current, onclick: () => { if (v !== current) pick(v); } })));
     const g = el('div', { className: 'audio-tiles', role: 'group', ariaLabel: label });
     list.forEach(([v, text, sub]) => g.append(el('button', { className: 'tile', ariaPressed: v === current,
       onclick: () => { if (v !== current) pick(v); } }, el('span', { className: 'tl', textContent: text }), sub ? el('span', { className: 'tv', textContent: sub }) : null)));
@@ -1890,7 +1904,7 @@ function audioEditor(host, part) {
     const bands = el('div', { className: 'eq-bands' });
     const freqs = el('div', { className: 'eq-freqs', ariaHidden: 'true' });
     bands.style.gridTemplateColumns = freqs.style.gridTemplateColumns = `repeat(${n}, minmax(0, 1fr))`;
-    if (n > 10) bands.classList.add('dense');
+    if (n > 10) { bands.classList.add('dense'); freqs.classList.add('dense'); }
     const label = (microphone ? uiText('Microphone') : uiText('Speaker')) + ' EQ ';
     const knobs = vals.map((v, i) => {
       const knob = el('i', { className: 'eq-knob' }), out = el('b', { className: 'eq-val num' });
@@ -1927,7 +1941,8 @@ function audioEditor(host, part) {
       knobs.forEach(({ band, knob, out }, i) => {
         const v = vals[i];
         knob.style.top = out.style.top = top(v) + '%';
-        out.textContent = (v > 0 ? '+' : '') + v;
+        // Only every third of 31 bands is labelled below, so the touched one says which it is.
+        out.textContent = (n > 10 ? names[i] + ' Hz: ' : '') + (v > 0 ? '+' : '') + v;
         band.ariaValueNow = v; band.ariaValueText = (v > 0 ? '+' : '') + v + ' dB';
         band.classList.toggle('off', v === 0);
       });
@@ -1953,8 +1968,7 @@ function audioEditor(host, part) {
     const playing = audio['eq-preset'] ? audio['eq-preset'][0] : null;
     const editing = Math.min(audioSlots().length - 1, Math.max(0, audioEditSlot ?? playing ?? 0));
     box.append(group(uiText('Slot'),
-      choices(uiText('Speaker EQ slot to edit'), audioSlots().map((t, i) => [i, t, i === playing ? uiText('Playing') : '']), editing,
-        i => { audioEditSlot = i; renderWork(); }),
+      choices(uiText('Speaker EQ slot to edit'), audioSlots().map((t, i) => [i, t]), editing, i => { audioEditSlot = i; renderWork(); }, playing),
       failed('eq-preset'),
       playing != null && editing !== playing
         ? el('div', { className: 'row' }, el('button', { className: 'ghost', textContent: uiText`Play ${audioSlots()[editing]} on the headset`, onclick: () => save('eq-preset', [editing]) }),
@@ -2025,8 +2039,22 @@ function audioEditor(host, part) {
     else {
       const minutes = dev.auto_off_minutes || [0, 5, 15, 30, 45, 60];
       const options = minutes.map(n => [n, n ? n + ' min' : uiText('Never')]);
-      box.append(group(uiText('Turn off when idle'), choices(uiText('Automatic power-off'), options,
-        audio['auto-off'][0], v => save('auto-off', [v])),
+      const now = audio['auto-off'][0], pills = choices(uiText('Automatic power-off'), options, now, v => save('auto-off', [v]));
+      let customRow = null;
+      if (dev.auto_off_custom) {
+        const [min, max] = dev.auto_off_custom, custom = !minutes.includes(now);
+        const input = el('input', { type: 'number', className: 'num', min, max, step: 1, value: custom ? now : 45, ariaLabel: uiText('Custom time in minutes') });
+        input.style.width = '80px';
+        customRow = el('form', { className: 'row', hidden: !custom, noValidate: true, onsubmit: e => {
+          e.preventDefault();
+          const v = Number(input.value);
+          if (!Number.isInteger(v) || v < min || v > max) { toast(uiText('Enter whole minutes, from the shortest to the longest time shown.'), true); input.focus(); return; }
+          if (v !== now) save('auto-off', [v]);
+        } }, input, el('span', { className: 'note', textContent: `${min}–${max} min` }), el('button', { className: 'ghost', type: 'submit', textContent: uiText('Save') }));
+        pills.append(el('button', { className: 'pill', textContent: uiText('Custom'), ariaPressed: custom,
+          onclick: () => { customRow.hidden = false; input.focus(); input.select(); } }));
+      }
+      box.append(group(uiText('Turn off when idle'), pills, customRow,
         el('p', { className: 'note', textContent: uiText('The headset switches itself off after this long without sound.') })));
     }
   }

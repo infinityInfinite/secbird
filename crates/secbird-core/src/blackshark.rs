@@ -8,7 +8,11 @@ use std::time::Duration;
 pub const PID: u16 = 0x0528;
 pub(crate) const INTERFACE: i32 = 3;
 pub(crate) const REPORT_LEN: usize = 64;
+/// The times Synapse offers. The register holds seconds, so other times are accepted
+/// too, within [`AUTO_OFF_CUSTOM`]; every write is read back.
 pub const AUTO_OFF_MINUTES: &[i16] = &[0, 15, 30, 60];
+/// Shortest and longest custom time, in minutes.
+pub const AUTO_OFF_CUSTOM: (i16, i16) = (5, 240);
 
 // Synapse capture: https://github.com/openrazer/openrazer/issues/1280#issuecomment-1094116217
 // Verified on 1532:0528 under Windows using only this GET.
@@ -85,8 +89,9 @@ pub(crate) fn auto_off_minutes(transport: &dyn Transport) -> Result<i16> {
 
 pub(crate) fn set_auto_off_minutes(transport: &dyn Transport, minutes: i16) -> Result<()> {
     let _alone = alone();
-    if !AUTO_OFF_MINUTES.contains(&minutes) {
-        return Err(Error::InvalidArg("BlackShark automatic power-off needs 0, 15, 30 or 60 minutes".into()));
+    let (min, max) = AUTO_OFF_CUSTOM;
+    if minutes != 0 && !(min..=max).contains(&minutes) {
+        return Err(Error::InvalidArg(format!("BlackShark automatic power-off needs 0 (never) or {min} to {max} minutes")));
     }
     let current = read_auto_off(transport)?;
     let wanted = AutoOff {

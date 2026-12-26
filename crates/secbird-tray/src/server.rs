@@ -1062,6 +1062,7 @@ fn device_json(dev: &Device) -> Value {
         "audio_errors": audio_errors,
         "windows_mic": mic::state(dev),
         "auto_off_minutes": (dev.pid == secbird_core::blackshark::PID).then_some(secbird_core::blackshark::AUTO_OFF_MINUTES),
+        "auto_off_custom": (dev.pid == secbird_core::blackshark::PID).then_some(secbird_core::blackshark::AUTO_OFF_CUSTOM),
         // THX headsets: the service's mode names and its 31 EQ bands.
         "eq_slots": thx.then(|| secbird_core::thx::MODES.map(|(label, _)| label)),
         "eq_bands": thx.then_some(secbird_core::thx::FREQUENCIES),

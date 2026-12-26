@@ -1044,7 +1044,7 @@ impl Transport for BlackSharkSim {
             if data[9] == 0 {
                 assert_eq!(seconds, settings.1, "disabling preserves the stored timeout");
             } else {
-                assert!([900, 1800, 3600].contains(&seconds));
+                assert!(seconds.is_multiple_of(60) && (300..=14400).contains(&seconds));
             }
             *settings = (data[9] == 1, seconds);
         } else if data.starts_with(&sidetone_write) {
@@ -1474,8 +1474,10 @@ mod tests {
         let db = crate::db::Db::builtin().unwrap();
         let dev = open_preset("blackshark-v2-pro", &db).unwrap();
         assert_eq!(dev.audio_cached().0["auto-off"], vec![0]);
-        assert!(dev.audio_set("auto-off", &[45]).is_err());
-        for minutes in [15, 30, 60, 0] {
+        for minutes in [-1, 1, 4, 241, i16::MAX] {
+            assert!(dev.audio_set("auto-off", &[minutes]).is_err());
+        }
+        for minutes in [15, 30, 60, 5, 45, 240, 0] {
             dev.audio_set("auto-off", &[minutes]).unwrap();
             assert_eq!(dev.audio_cached().0["auto-off"], vec![minutes]);
         }
