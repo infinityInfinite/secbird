@@ -1498,7 +1498,7 @@ function liveSummary() {
   const p = dev.profile, apps = p.apps || [];
   const box = el('div', { className: 'edbox' });
   box.append(el('div', { className: 'edgroup' },
-    el('p', { className: 'hint', textContent: uiText`${dev.active} is live on this ${(KINDS[dev.kind] || uiText('Device')).toLowerCase()}.` +
+    el('p', { className: 'hint', textContent: uiText`${dev.active} is live on ${dev.name}.` +
       (apps.length ? uiText` It also comes up while ${apps.join(', ')} ${apps.length === 1 ? 'is' : 'are'} in front.` : '') }),
     el('p', { className: 'hint', textContent: uiText('Pick a setting to change it. Changes apply right away and are saved to ') + dev.active + uiText('; there is nothing to save or close.') })));
   if (dev.kind === 'mouse') box.append(el('p', { className: 'note', textContent: uiText('Button changes go to the mouse’s live memory; Restore puts back what Synapse or the factory stored in it.') }));
@@ -3912,7 +3912,7 @@ function renderSettings() {
       toast(error.message, true); select.value = languagePreference; select.disabled = false;
     }
   } });
-  [['auto', uiText('System language')], ['en', 'English'], ['zh-CN', '简体中文']].forEach(([value, text]) =>
+  [['auto', uiText('System language')], ['en', 'English'], ['de', 'Deutsch'], ['zh-CN', '简体中文']].forEach(([value, text]) =>
     languageSelect.append(el('option', { value, textContent: text, selected: value === languagePreference })));
   const editor = group(uiText('Editor'),
     row(uiText('Language'), uiText('Choose the editor language. Changing it reloads this page.'), languageSelect),
