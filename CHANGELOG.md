@@ -28,6 +28,13 @@
 - BlackShark V2 Pro (2020, `0528`): adjust the Windows microphone input level and software mute
   in the editor. The settings apply across all profiles and use the receiver's capture endpoint.
   (All of the above: #121, #127-#130, #137, #138, thanks ZipitoOverkill and Luis-Munu.)
+- **Russian editor**, thanks to Максим. Settings → Editor → Language: system language, English,
+  简体中文 or Русский. The choice is kept in the tray's settings. Device and profile names, macros
+  and key names stay as they are; the command line stays English. Russian plural forms are handled
+  (1 зона, 3 зоны, 5 зон), and "System language" follows a Russian browser.
+- **Russian tray menu**, thanks to Максим. The right-click menu follows the same language setting;
+  on a Russian Windows, "System language" also gives a Russian menu. Device and profile names stay
+  as they are.
 
 ## [0.7.0] - 2026-12-23
 

@@ -1387,26 +1387,27 @@ impl App {
     /// Build the popup menu and remember which item maps to which profile.
     unsafe fn build_menu(&mut self) -> HMENU {
         let menu = CreatePopupMenu();
+        let labels = menu_labels(tray_language());
         self.profile_items.clear();
         if let Some(r) = &self.update {
             let label = if self.updating {
-                format!("Updating to Secretarybird {}…", r.version)
+                labels.updating.replace("{}", &r.version)
             } else if secbird_core::update::installed() {
-                format!("Update to Secretarybird {}", r.version)
+                labels.update.replace("{}", &r.version)
             } else {
-                format!("Get Secretarybird {}…", r.version)
+                labels.get_update.replace("{}", &r.version)
             };
             let grey = if self.updating { MF_GRAYED } else { 0 };
             append(menu, MF_STRING | grey, ID_GET_UPDATE as usize, &label);
             AppendMenuW(menu, MF_SEPARATOR, 0, null());
         }
-        append(menu, MF_STRING, ID_EDITOR as usize, "Open editor");
+        append(menu, MF_STRING, ID_EDITOR as usize, labels.open_editor);
         SetMenuDefaultItem(menu, ID_EDITOR, 0);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
         let engine = self.engine.clone();
         let engine = engine.lock().unwrap_or_else(|p| p.into_inner());
         if engine.devices().is_empty() {
-            append(menu, MF_STRING | MF_GRAYED, 0, "No Razer devices found");
+            append(menu, MF_STRING | MF_GRAYED, 0, labels.no_devices);
         }
         for dev in engine.devices() {
             let (names, active) = Engine::profiles(dev);
@@ -1429,19 +1430,19 @@ impl App {
             }
         }
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        append(menu, MF_STRING, ID_REAPPLY as usize, "Re-apply profiles");
-        append(menu, MF_STRING, ID_FOLDER as usize, "Open settings folder");
-        append(menu, MF_STRING, ID_RESTORE_BUTTONS as usize, "Restore all mouse buttons");
-        append(menu, MF_STRING, ID_REPORT as usize, "Make a device report…");
+        append(menu, MF_STRING, ID_REAPPLY as usize, labels.reapply);
+        append(menu, MF_STRING, ID_FOLDER as usize, labels.folder);
+        append(menu, MF_STRING, ID_RESTORE_BUTTONS as usize, labels.restore_buttons);
+        append(menu, MF_STRING, ID_REPORT as usize, labels.report);
         let auto = if autostart_enabled() { MF_CHECKED } else { MF_UNCHECKED };
-        append(menu, MF_STRING | auto, ID_AUTOSTART as usize, "Start with Windows");
+        append(menu, MF_STRING | auto, ID_AUTOSTART as usize, labels.autostart);
         let fw = if TraySettings::load().firmware_weekly { MF_CHECKED } else { MF_UNCHECKED };
-        append(menu, MF_STRING | fw, ID_FIRMWARE as usize, "Check for firmware updates weekly");
+        append(menu, MF_STRING | fw, ID_FIRMWARE as usize, labels.firmware_weekly);
         let notify = if TraySettings::load().updates_off { MF_UNCHECKED } else { MF_CHECKED };
-        append(menu, MF_STRING | notify, ID_UPDATE_NOTIFY as usize, "Tell me when a new version is out");
-        append(menu, MF_STRING, ID_CHECK_UPDATE as usize, "Check for updates now");
+        append(menu, MF_STRING | notify, ID_UPDATE_NOTIFY as usize, labels.update_notify);
+        append(menu, MF_STRING, ID_CHECK_UPDATE as usize, labels.check_update);
         AppendMenuW(menu, MF_SEPARATOR, 0, null());
-        append(menu, MF_STRING, ID_EXIT as usize, "Exit");
+        append(menu, MF_STRING, ID_EXIT as usize, labels.exit);
         menu
     }
 
@@ -1539,6 +1540,80 @@ unsafe fn allow_dark_menus() {
     if let Some(f) = GetProcAddress(lib, 136usize as *const u8) {
         let flush_menu_themes: unsafe extern "system" fn() = std::mem::transmute(f);
         flush_menu_themes();
+    }
+}
+
+/// Which language the tray menu uses: the editor language setting, with "auto" (and "zh-CN",
+/// which has no tray translation yet) following the Windows UI language. Device and profile
+/// names are never translated.
+fn tray_language() -> &'static str {
+    match TraySettings::load().editor_language() {
+        "ru" => "ru",
+        "en" => "en",
+        _ => {
+            let mut buf = [0u16; 16];
+            let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultLocaleName(buf.as_mut_ptr(), 16) };
+            if n > 0 && String::from_utf16_lossy(&buf[..n as usize]).starts_with("ru") {
+                return "ru";
+            }
+            "en"
+        }
+    }
+}
+
+/// Tray menu labels for one language.
+struct MenuLabels {
+    open_editor: &'static str,
+    no_devices: &'static str,
+    reapply: &'static str,
+    folder: &'static str,
+    restore_buttons: &'static str,
+    report: &'static str,
+    autostart: &'static str,
+    firmware_weekly: &'static str,
+    update_notify: &'static str,
+    check_update: &'static str,
+    exit: &'static str,
+    updating: &'static str,
+    update: &'static str,
+    get_update: &'static str,
+}
+
+fn menu_labels(lang: &str) -> MenuLabels {
+    if lang == "ru" {
+        MenuLabels {
+            open_editor: "Открыть редактор",
+            no_devices: "Устройства Razer не найдены",
+            reapply: "Переприменить профили",
+            folder: "Открыть папку настроек",
+            restore_buttons: "Восстановить все кнопки мыши",
+            report: "Отчёт об устройстве…",
+            autostart: "Запускать с Windows",
+            firmware_weekly: "Проверять прошивку еженедельно",
+            update_notify: "Сообщать о новых версиях",
+            check_update: "Проверить обновления сейчас",
+            exit: "Выход",
+            updating: "Обновление до Secretarybird {}…",
+            update: "Обновить до Secretarybird {}",
+            get_update: "Скачать Secretarybird {}…",
+        }
+    } else {
+        MenuLabels {
+            open_editor: "Open editor",
+            no_devices: "No Razer devices found",
+            reapply: "Re-apply profiles",
+            folder: "Open settings folder",
+            restore_buttons: "Restore all mouse buttons",
+            report: "Make a device report…",
+            autostart: "Start with Windows",
+            firmware_weekly: "Check for firmware updates weekly",
+            update_notify: "Tell me when a new version is out",
+            check_update: "Check for updates now",
+            exit: "Exit",
+            updating: "Updating to Secretarybird {}…",
+            update: "Update to Secretarybird {}",
+            get_update: "Get Secretarybird {}…",
+        }
     }
 }
 

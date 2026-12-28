@@ -15,6 +15,23 @@ test('automatic language follows the first browser preference, with English fall
   assert.equal(i18n.resolveLanguage('zh-CN', ['en']), 'zh-CN');
 });
 
+test('Russian preference resolves, translates and pluralizes with Russian forms', () => {
+  assert.equal(i18n.resolveLanguage('auto', ['ru']), 'ru');
+  assert.equal(i18n.resolveLanguage('auto', ['ru-RU', 'en']), 'ru');
+  assert.equal(i18n.resolveLanguage('ru', ['en']), 'ru');
+  assert.equal(i18n.resolveLanguage('en', ['ru']), 'en');
+  const ru = i18n.create({ preference: 'ru' });
+  assert.equal(ru.language, 'ru');
+  assert.equal(ru.text('Lighting'), 'Подсветка');
+  assert.equal(ru.text('My personal profile'), 'My personal profile');
+  assert.equal(ru.plural(1, 'zone'), '1 зона');
+  assert.equal(ru.plural(2, 'zone'), '2 зоны');
+  assert.equal(ru.plural(5, 'zone'), '5 зон');
+  assert.equal(ru.plural(11, 'zone'), '11 зон');
+  assert.equal(ru.plural(21, 'zone'), '21 зона');
+  assert.equal(ru.plural(1, 'key'), '1 клавиша');
+  assert.equal(ru.plural(3, 'button'), '3 кнопки');
+});
 test('messages fall back safely and English remains available', () => {
   const zh = i18n.create({ preference: 'zh-CN' });
   const en = i18n.create({ preference: 'en' });
@@ -39,7 +56,7 @@ test('interpolated user names and protocol values stay intact', () => {
 });
 
 test('translations never introduce an unknown interpolation placeholder', () => {
-  for (const [source, translated] of Object.entries(i18n.messages)) {
+  for (const messages of [i18n.messages, i18n.messagesRu]) for (const [source, translated] of Object.entries(messages)) {
     const available = new Set(source.match(/\{\d+\}/g) || []);
     for (const placeholder of translated.match(/\{\d+\}/g) || []) {
       assert.ok(available.has(placeholder), `${source}: invented ${placeholder}`);
