@@ -2,6 +2,7 @@
 
 use secbird_core::{config_dir, discover, hidapi::HidApi, Db, Device, Dimming, Result, Store};
 use crate::studio::Studio;
+use secbird_core::profile::{Applied, DeviceProfiles};
 use std::cell::{RefCell, RefMut};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant, SystemTime};
@@ -20,6 +21,8 @@ pub struct Engine {
     /// Latest DPI each device reported through its event reports.
     live_dpi: HashMap<String, (u16, u16)>,
     live_seq: u64,
+    /// Receivers with profile settings that could not reach their switched-off headset.
+    pending_headsets: RefCell<HashSet<String>>,
     /// No per-key refresh until then, while the editor's light finder is open.
     frames_paused_until: Option<Instant>,
     /// Brightness percent while the PC is locked or its screen is off ([`Engine::lights_away`]).
@@ -90,6 +93,18 @@ fn is_timeout(e: &secbird_core::Error) -> bool {
     matches!(e, secbird_core::Error::Device { status: secbird_core::proto::Status::Timeout, .. } | secbird_core::Error::NoReply(_) | secbird_core::Error::HeadsetOff)
 }
 
+/// Keep real failures visible and retry only settings blocked by an off headset.
+fn defer_headset_off(pending: &mut HashSet<String>, key: &str, mut applied: Vec<Applied>) -> Vec<Applied> {
+    let count = applied.len();
+    applied.retain(|a| !matches!(a.result, Err(secbird_core::Error::HeadsetOff)));
+    if applied.len() != count {
+        pending.insert(key.to_string());
+    } else {
+        pending.remove(key);
+    }
+    applied
+}
+
 impl Engine {
     /// The text of `secbird report`, for the tray's "Make a device report" item. Only reads.
     pub fn report_text(&mut self) -> String {
@@ -109,6 +124,7 @@ impl Engine {
             apps_read: None,
             live_dpi: HashMap::new(),
             live_seq: 0,
+            pending_headsets: RefCell::new(HashSet::new()),
             frames_paused_until: None,
             away: None,
             relight: HashMap::new(),
@@ -559,8 +575,8 @@ impl Engine {
                     // this copy of the store is never saved.
                     p.lighting_off |= self.away.is_some();
                     let name = p.effective(self.foreground()).to_string();
-                    let errors: Vec<(String, bool)> = p
-                        .apply(&name, dev)
+                    let errors: Vec<(String, bool)> = self
+                        .apply_profile(p, &name, dev)
                         .into_iter()
                         .filter_map(|a| a.result.err().map(|e| (format!("{}: {e}", a.setting), is_timeout(&e))))
                         .collect();
@@ -575,6 +591,31 @@ impl Engine {
                 },
             })
             .collect()
+    }
+
+    /// Apply a profile, deferring only settings that cannot reach a switched-off BlackShark.
+    /// Its Windows THX settings can still be applied while the dongle is connected.
+    pub fn apply_profile(&self, profiles: &DeviceProfiles, name: &str, dev: &Device) -> Vec<Applied> {
+        let applied = profiles.apply(name, dev);
+        if dev.pid != secbird_core::blackshark::PID {
+            return applied;
+        }
+        let mut pending = self.pending_headsets.borrow_mut();
+        defer_headset_off(&mut pending, &dev.key(), applied)
+    }
+
+    /// The dongle remains listed when the headset is off. Only check for wake while
+    /// settings are pending; once applied, no extra polling can keep it awake.
+    pub fn retry_headsets(&self) -> Vec<ApplyReport> {
+        let keys: Vec<String> = self.devices.iter()
+            .filter(|dev| self.pending_headsets.borrow().contains(&dev.key()))
+            .filter(|dev| dev.blackshark_status().is_ok_and(|status| status.connected))
+            .map(Device::key)
+            .collect();
+        if keys.is_empty() {
+            return Vec::new();
+        }
+        self.apply(&keys)
     }
 
     /// Give the keyboard hook the key remaps of every connected keyboard that is remapped in
@@ -746,7 +787,9 @@ fn expire(until: &mut HashMap<String, Instant>, now: Instant) -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{asleep, expire};
+    use super::{asleep, defer_headset_off, expire};
+    use secbird_core::{Error, profile::Applied};
+    use std::collections::HashSet;
     use std::collections::HashMap;
     use std::time::{Duration, Instant};
 
@@ -756,6 +799,24 @@ mod tests {
         assert!(!asleep(true, &[true, false]), "one refusal that is not a timeout is a real failure");
         assert!(!asleep(false, &[true, true]), "a wired device that times out is not asleep");
         assert!(!asleep(true, &[]));
+    }
+
+    #[test]
+    fn headset_off_is_deferred_but_other_failures_are_reported() {
+        let mut pending = HashSet::new();
+        let outcomes = vec![
+            Applied { setting: "audio auto-off".into(), result: Err(Error::HeadsetOff) },
+            Applied { setting: "audio thx-spatial".into(), result: Ok(()) },
+            Applied { setting: "audio eq-0".into(), result: Err(Error::InvalidArg("invalid EQ".into())) },
+        ];
+        let visible = defer_headset_off(&mut pending, "0528", outcomes);
+        assert!(pending.contains("0528"));
+        assert_eq!(visible.len(), 2);
+        assert!(visible.iter().any(|a| matches!(a.result, Err(Error::InvalidArg(_)))));
+
+        let applied = vec![Applied { setting: "audio auto-off".into(), result: Ok(()) }];
+        assert_eq!(defer_headset_off(&mut pending, "0528", applied).len(), 1);
+        assert!(pending.is_empty());
     }
 
     #[test]

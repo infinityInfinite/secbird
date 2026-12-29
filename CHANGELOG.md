@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Fixed
+
+- BlackShark V2 Pro (2020, `0528`): switching profiles while the headset is off no longer warns
+  about unreachable headset settings. The active profile is applied again once it reconnects.
+
 ### Added
 
 - BlackShark V2 Pro (2020, `0528`): configure automatic power-off (Never, 15, 30 or 60 minutes,

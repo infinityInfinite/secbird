@@ -736,8 +736,8 @@ fn post(engine: &mut Engine, path: &str, body: &[u8]) -> Result<Value, Error> {
                 let profiles = profiles.clone();
                 store.save()?;
                 let failures: Vec<String> = if switched {
-                    profiles
-                        .apply(&profiles.active, dev)
+                    engine
+                        .apply_profile(&profiles, &profiles.active, dev)
                         .into_iter()
                         .filter_map(|a| a.result.err().map(|e| format!("{}: {e}", a.setting)))
                         .collect()
