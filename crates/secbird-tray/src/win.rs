@@ -641,6 +641,9 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: 
                 log_retry(&engine, "away", &dimmed);
                 engine.refresh_frames();
                 engine.keep_laptops_lit();
+                let reports = engine.retry_headsets();
+                drop(engine);
+                app.notify_failures(&reports, false);
             });
             0
         }
